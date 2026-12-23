@@ -44,12 +44,22 @@ pub fn execute_action(action: ActionConfig, platform: &PlatformRuntime) {
                 if trimmed.is_empty() {
                     return;
                 }
-                // When no extra args are given, try `open::that` first so Windows `.lnk` shortcuts,
-                // macOS `.app` bundles, and full `.exe` paths all launch seamlessly!
+                // On Windows & macOS, try `open::that` first when no args are given so `.lnk`
+                // shortcuts and `.app` bundles launch seamlessly. On Linux, prefer `Command::new`
+                // so bare executables (e.g. `kitty`, `firefox`, `konsole`) don't trip `xdg-open`!
+                #[cfg(not(target_os = "linux"))]
                 if args.is_empty() && open::that(trimmed).is_ok() {
                     return;
                 }
+                #[cfg(target_os = "linux")]
+                if args.is_empty() && trimmed.ends_with(".desktop") && open::that(trimmed).is_ok() {
+                    return;
+                }
                 if let Err(err) = Command::new(trimmed).args(&args).spawn() {
+                    #[cfg(target_os = "linux")]
+                    if args.is_empty() && open::that(trimmed).is_ok() {
+                        return;
+                    }
                     log::error!("Failed to launch app '{trimmed}': {err}");
                 }
             });
@@ -67,12 +77,26 @@ pub fn execute_action(action: ActionConfig, platform: &PlatformRuntime) {
         }
         ActionConfig::OpenFolder { path } => {
             thread::spawn(move || {
-                let target = path.trim();
-                if target.is_empty() {
+                let raw = path.trim();
+                if raw.is_empty() {
                     return;
                 }
-                if let Err(err) = open::that(target) {
-                    log::error!("Failed to open folder '{target}': {err}");
+                let expanded = if raw == "~" || raw.starts_with("~/") {
+                    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE"))
+                    {
+                        if raw == "~" {
+                            home
+                        } else {
+                            format!("{home}{}", &raw[1..])
+                        }
+                    } else {
+                        raw.to_string()
+                    }
+                } else {
+                    raw.to_string()
+                };
+                if let Err(err) = open::that(&expanded) {
+                    log::error!("Failed to open folder '{expanded}': {err}");
                 }
             });
         }

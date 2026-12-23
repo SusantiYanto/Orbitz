@@ -1,12 +1,54 @@
-# Build outputs
+# Rust build outputs
 /target/
-/release/
-/previews/
+**/*.rs.bk
 
-# Temporary / OS files
+# Release & packaging artifacts
+/dist/
+/release/
+/out/
+/previews/
+*.exe
+*.msi
+*.AppImage
+*.deb
+*.rpm
+*.dmg
+*.pkg
+*.zip
+*.tar.gz
+*.7z
+*.pdb
+
+# Local runtime config, logs & scratch files
+orbitz.toml
 *.tmp
 *.log
+*.bak
+*.old
+*.orig
+bench.txt
+.env
+.env.*
+/tmp/
+/temp/
+/scratch/
+
+# Internal docs & local 1-click upload helpers (kept local only — never pushed to GitHub)
+PRD.md
+docs/GITHUB_METADATA.md
+UPLOAD_KE_GITHUB.bat
+Publish-To-GitHub.bat
+publish-github.ps1
+upload-kode-github.ps1
+
+# OS, editor & AI tool clutter
 .DS_Store
 Thumbs.db
 desktop.ini
-bench.txt
+.vscode/
+.idea/
+.claude/
+.cursor/
+.gemini/
+*.swp
+*.swo

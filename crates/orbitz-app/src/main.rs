@@ -2,9 +2,9 @@
 
 mod showcase;
 
-use crossbeam_channel::unbounded;
+use crossbeam_channel::{select, unbounded};
 #[cfg(not(target_os = "windows"))]
-use muda::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use muda::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use notify::{EventKind, RecursiveMode, Watcher};
 use orbitz_audio::SfxEngine;
 use orbitz_core::fsm::{SfxCue, WHEEL_HALF_EXTENT};
@@ -29,9 +29,13 @@ use std::time::{Duration, Instant};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
 fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if !args.is_empty() {
+        orbitz_platform::attach_parent_console();
+    }
+
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
-    let args: Vec<String> = env::args().skip(1).collect();
     let config_path = OrbitzConfig::default_config_path();
 
     if let Some(cmd) = args.first().map(|s| s.as_str()) {
@@ -163,15 +167,23 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
     };
     let mut hooks_paused = false;
 
+    if let Err(err) = orbitz_platform::sync_start_at_login(cfg.general.start_at_login) {
+        log::warn!("Could not sync start_at_login: {err}");
+    }
+
     let (platform, input_rx) = PlatformRuntime::init(build_hook_config(&cfg, hooks_paused))?;
     let mut wheel_overlay = platform.create_overlay("orbitz-wheel")?;
     let mut tray_popup = platform.create_tray_popup()?;
 
     // Linux tray-icon (libappindicator) requires GTK initialization before creating the tray icon!
     #[cfg(target_os = "linux")]
-    if let Err(err) = gtk::init() {
-        log::warn!("GTK init failed (system tray may be unavailable): {err}");
-    }
+    let gtk_ready = match gtk::init() {
+        Ok(()) => true,
+        Err(err) => {
+            log::warn!("GTK init failed (system tray unavailable; daemon & CLI IPC still active): {err}");
+            false
+        }
+    };
 
     // Config hot-reload watcher with debouncing
     let (cfg_tx, cfg_rx) = unbounded::<()>();
@@ -187,38 +199,86 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
         let _ = w.watch(dir, RecursiveMode::NonRecursive);
     }
 
-    // Build System Tray (Windows uses our custom HD layered Orbitz Popover; Linux/macOS use native OS menu)
+    // Build System Tray (Windows uses our custom HD layered Orbitz Popover; Linux/macOS use native OS menu).
+    // Gracefully degrades to tray-less daemon mode on minimal Linux WMs without AppIndicator/SNI!
     let (rgba, iw, ih) = render_tray_icon(32);
     let icon = Icon::from_rgba(rgba, iw, ih).map_err(|e| e.to_string())?;
     #[cfg(target_os = "windows")]
-    let _tray = TrayIconBuilder::new()
+    let _tray = match TrayIconBuilder::new()
         .with_tooltip("Orbitz — Radial Quick-Menu (Left-click: Studio, Right-click: Menu)")
         .with_icon(icon)
         .build()
-        .map_err(|e| e.to_string())?;
+    {
+        Ok(t) => Some(t),
+        Err(err) => {
+            log::warn!("System tray icon unavailable (continuing in background mode): {err}");
+            None
+        }
+    };
 
     #[cfg(not(target_os = "windows"))]
-    let (item_studio, item_reload, item_pause, item_quit, _tray) = {
+    let (item_studio, item_trigger, item_reload, item_pause, item_quit, theme_items, _tray) = {
         let tray_menu = Menu::new();
         let item_studio = MenuItem::new("Open Orbitz Studio", true, None);
+        let item_trigger = MenuItem::new("Trigger Wheel", true, None);
+        let theme_submenu = Submenu::new("Theme", true);
+        let mut theme_items: Vec<(ThemeId, CheckMenuItem)> = Vec::with_capacity(ThemeId::ALL.len());
+        for theme_id in ThemeId::ALL {
+            let item = CheckMenuItem::new(
+                theme_id.display_name(),
+                true,
+                cfg.general.theme == theme_id,
+                None,
+            );
+            let _ = theme_submenu.append(&item);
+            theme_items.push((theme_id, item));
+        }
         let item_reload = MenuItem::new("Reload orbitz.toml", true, None);
         let item_pause = CheckMenuItem::new("Pause Global Hooks", true, false, None);
         let item_quit = MenuItem::new("Quit Orbitz", true, None);
         let _ = tray_menu.append_items(&[
             &item_studio,
+            &item_trigger,
+            &PredefinedMenuItem::separator(),
+            &theme_submenu,
             &PredefinedMenuItem::separator(),
             &item_reload,
             &item_pause,
             &PredefinedMenuItem::separator(),
             &item_quit,
         ]);
-        let tray = TrayIconBuilder::new()
-            .with_tooltip("Orbitz — Radial Quick-Menu")
-            .with_icon(icon)
-            .with_menu(Box::new(tray_menu))
-            .build()
-            .map_err(|e| e.to_string())?;
-        (item_studio, item_reload, item_pause, item_quit, tray)
+        #[cfg(target_os = "linux")]
+        let can_build_tray = gtk_ready;
+        #[cfg(not(target_os = "linux"))]
+        let can_build_tray = true;
+
+        let tray = if can_build_tray {
+            match TrayIconBuilder::new()
+                .with_tooltip("Orbitz — Radial Quick-Menu")
+                .with_icon(icon)
+                .with_menu(Box::new(tray_menu))
+                .build()
+            {
+                Ok(t) => Some(t),
+                Err(err) => {
+                    log::warn!(
+                        "System tray icon unavailable ({err}); Orbitz daemon remains active via global hooks & `orbitz studio` / `orbitz trigger`"
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        (
+            item_studio,
+            item_trigger,
+            item_reload,
+            item_pause,
+            item_quit,
+            theme_items,
+            tray,
+        )
     };
 
     let sfx = SfxEngine::spawn();
@@ -233,6 +293,10 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
 
     let mut pending_reload_at: Option<Instant> = None;
     let mut pending_input: Option<PlatformInputEvent> = None;
+    let mut pending_ipc: Option<IpcCommand> = None;
+    let mut pending_tray: Option<TrayIconEvent> = None;
+    #[cfg(not(target_os = "windows"))]
+    let mut pending_menu: Option<MenuEvent> = None;
 
     let start_time = Instant::now();
     let mut last_tick = Instant::now();
@@ -258,12 +322,14 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
     loop {
         platform.pump_events();
         #[cfg(target_os = "linux")]
-        while gtk::events_pending() {
-            gtk::main_iteration_do(false);
+        if gtk_ready {
+            while gtk::events_pending() {
+                gtk::main_iteration_do(false);
+            }
         }
 
         // 1. Drain tray icon clicks (Left-click: Studio; Right-click on Windows: Custom HD Taskbar Popup!)
-        while let Ok(ev) = tray_rx.try_recv() {
+        while let Some(ev) = pending_tray.take().or_else(|| tray_rx.try_recv().ok()) {
             if let TrayIconEvent::Click {
                 button,
                 button_state: MouseButtonState::Up,
@@ -472,11 +538,35 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
         }
 
         #[cfg(not(target_os = "windows"))]
-        while let Ok(ev) = menu_rx.try_recv() {
+        while let Some(ev) = pending_menu.take().or_else(|| menu_rx.try_recv().ok()) {
             if ev.id == item_studio.id() {
                 spawn_studio_subprocess();
+            } else if ev.id == item_trigger.id() {
+                let cursor = platform.cursor_position();
+                let monitor = platform.monitor_at_point(cursor);
+                let now_ms = start_time.elapsed().as_millis() as u64;
+                let out = fsm.handle(
+                    GestureEvent::TriggerPressed {
+                        cursor,
+                        monitor,
+                        now_ms,
+                        force_toggle: true,
+                    },
+                    &cfg,
+                );
+                apply_fsm_commands(
+                    out,
+                    &cfg,
+                    &platform,
+                    &sfx,
+                    wheel_overlay.as_mut(),
+                    &mut wheel_pixmap,
+                );
             } else if ev.id == item_reload.id() {
                 reload_config(&config_path, &mut cfg, hooks_paused, &platform);
+                for (tid, item) in &theme_items {
+                    item.set_checked(cfg.general.theme == *tid);
+                }
             } else if ev.id == item_pause.id() {
                 hooks_paused = !hooks_paused;
                 item_pause.set_checked(hooks_paused);
@@ -484,6 +574,20 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
             } else if ev.id == item_quit.id() {
                 wheel_overlay.hide();
                 return Ok(());
+            } else if let Some((chosen_theme, _)) =
+                theme_items.iter().find(|(_, item)| ev.id == item.id())
+            {
+                let chosen_theme = *chosen_theme;
+                cfg.general.theme = chosen_theme;
+                let _ = cfg.save_to_path(&config_path);
+                for (tid, item) in &theme_items {
+                    item.set_checked(*tid == chosen_theme);
+                }
+                sfx.play(
+                    SfxCue::SectorTick { index: 2 },
+                    cfg.general.sfx_enabled,
+                    cfg.general.sfx_volume,
+                );
             }
         }
 
@@ -496,11 +600,15 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
         {
             pending_reload_at = None;
             reload_config(&config_path, &mut cfg, hooks_paused, &platform);
+            #[cfg(not(target_os = "windows"))]
+            for (tid, item) in &theme_items {
+                item.set_checked(cfg.general.theme == *tid);
+            }
         }
 
         // 3. Drain IPC commands
         let now_ms = start_time.elapsed().as_millis() as u64;
-        while let Ok(cmd) = ipc_rx.try_recv() {
+        while let Some(cmd) = pending_ipc.take().or_else(|| ipc_rx.try_recv().ok()) {
             match cmd {
                 IpcCommand::TriggerWheel => {
                     if tray_popup.is_visible() {
@@ -654,8 +762,19 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
                 if let Some(rem) = target.checked_sub(spent) {
                     platform.sleep_high_res(rem);
                 }
-            } else if let Ok(ev) = input_rx.recv_timeout(Duration::from_millis(32)) {
-                pending_input = Some(ev);
+            } else {
+                // During the 45ms Arming window, wake every 6ms so bloom fires right on schedule;
+                // once open & settled, wait up to 32ms (waking instantly on any input/IPC event!).
+                let active_wait = if fsm.is_visible() {
+                    Duration::from_millis(32)
+                } else {
+                    Duration::from_millis(6)
+                };
+                select! {
+                    recv(input_rx) -> ev => if let Ok(ev) = ev { pending_input = Some(ev); },
+                    recv(ipc_rx) -> cmd => if let Ok(cmd) = cmd { pending_ipc = Some(cmd); },
+                    default(active_wait) => {}
+                }
             }
         } else {
             last_tick = Instant::now();
@@ -663,10 +782,35 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
                 wheel_pixmap = None;
                 platform.trim_idle_memory();
             }
-            // Snappy 12ms responsiveness while taskbar popup is open; ultra-low-power 120ms when idle!
-            let wait_ms = if tray_popup.is_visible() { 12 } else { 120 };
-            if let Ok(ev) = input_rx.recv_timeout(Duration::from_millis(wait_ms)) {
-                pending_input = Some(ev);
+            // Instant sub-ms wakeup on input, IPC (`orbitz trigger`), tray click, or config save;
+            // low-power OS event pump cadence while completely idle.
+            let wait_ms = if tray_popup.is_visible() {
+                10
+            } else if cfg!(target_os = "windows") {
+                120
+            } else {
+                50
+            };
+            #[cfg(target_os = "windows")]
+            select! {
+                recv(input_rx) -> ev => if let Ok(ev) = ev { pending_input = Some(ev); },
+                recv(ipc_rx) -> cmd => if let Ok(cmd) = cmd { pending_ipc = Some(cmd); },
+                recv(tray_rx) -> ev => if let Ok(ev) = ev { pending_tray = Some(ev); },
+                recv(cfg_rx) -> ev => if ev.is_ok() {
+                    pending_reload_at = Some(Instant::now() + Duration::from_millis(45));
+                },
+                default(Duration::from_millis(wait_ms)) => {}
+            }
+            #[cfg(not(target_os = "windows"))]
+            select! {
+                recv(input_rx) -> ev => if let Ok(ev) = ev { pending_input = Some(ev); },
+                recv(ipc_rx) -> cmd => if let Ok(cmd) = cmd { pending_ipc = Some(cmd); },
+                recv(tray_rx) -> ev => if let Ok(ev) = ev { pending_tray = Some(ev); },
+                recv(menu_rx) -> ev => if let Ok(ev) = ev { pending_menu = Some(ev); },
+                recv(cfg_rx) -> ev => if ev.is_ok() {
+                    pending_reload_at = Some(Instant::now() + Duration::from_millis(45));
+                },
+                default(Duration::from_millis(wait_ms)) => {}
             }
         }
     }
@@ -707,8 +851,14 @@ fn reload_config(
 ) {
     match OrbitzConfig::load_from_path(path) {
         Ok(new_cfg) => {
+            let autostart_changed = new_cfg.general.start_at_login != cfg.general.start_at_login;
             *cfg = new_cfg;
             platform.update_hook_config(build_hook_config(cfg, paused));
+            if autostart_changed
+                && let Err(err) = orbitz_platform::sync_start_at_login(cfg.general.start_at_login)
+            {
+                log::warn!("Could not sync start_at_login: {err}");
+            }
             log::info!("Hot-reloaded orbitz.toml successfully");
         }
         Err(err) => {

@@ -80,6 +80,21 @@ fn audio_worker(rx: Receiver<PlayRequest>) {
                 |err| log::debug!("SFX stream error: {err}"),
                 None,
             ),
+            cpal::SampleFormat::F64 => {
+                let mut scratch = Vec::with_capacity(2048);
+                device.build_output_stream(
+                    &config.into(),
+                    move |data: &mut [f64], _| {
+                        scratch.resize(data.len(), 0.0);
+                        mix_into_f32(&mut scratch, channels, &voices_cb);
+                        for (dst, &src) in data.iter_mut().zip(scratch.iter()) {
+                            *dst = src.clamp(-1.0, 1.0) as f64;
+                        }
+                    },
+                    |err| log::debug!("SFX stream error: {err}"),
+                    None,
+                )
+            }
             cpal::SampleFormat::I16 => {
                 let mut scratch = Vec::with_capacity(2048);
                 device.build_output_stream(
@@ -89,6 +104,21 @@ fn audio_worker(rx: Receiver<PlayRequest>) {
                         mix_into_f32(&mut scratch, channels, &voices_cb);
                         for (dst, &src) in data.iter_mut().zip(scratch.iter()) {
                             *dst = (src.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                        }
+                    },
+                    |err| log::debug!("SFX stream error: {err}"),
+                    None,
+                )
+            }
+            cpal::SampleFormat::I32 => {
+                let mut scratch = Vec::with_capacity(2048);
+                device.build_output_stream(
+                    &config.into(),
+                    move |data: &mut [i32], _| {
+                        scratch.resize(data.len(), 0.0);
+                        mix_into_f32(&mut scratch, channels, &voices_cb);
+                        for (dst, &src) in data.iter_mut().zip(scratch.iter()) {
+                            *dst = (src.clamp(-1.0, 1.0) as f64 * i32::MAX as f64) as i32;
                         }
                     },
                     |err| log::debug!("SFX stream error: {err}"),
@@ -126,19 +156,24 @@ fn audio_worker(rx: Receiver<PlayRequest>) {
             match rx.recv_timeout(Duration::from_millis(120)) {
                 Ok(req) => {
                     last_activity = Instant::now();
-                    if let Ok(mut guard) = active_voices.lock()
-                        && guard.len() < 8
-                    {
-                        guard.push(ActiveVoice {
-                            samples: synthesize_cue(req.cue, req.volume, sample_rate),
-                            pos: 0,
-                        });
+                    if let Ok(mut guard) = active_voices.lock() {
+                        // Reap finished voices off the real-time audio thread so callback never deallocates!
+                        guard.retain(|v| v.pos < v.samples.len());
+                        if guard.len() < 8 {
+                            guard.push(ActiveVoice {
+                                samples: synthesize_cue(req.cue, req.volume, sample_rate),
+                                pos: 0,
+                            });
+                        }
                     }
                 }
                 Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
                     let empty = active_voices
                         .lock()
-                        .map(|g| g.is_empty())
+                        .map(|mut g| {
+                            g.retain(|v| v.pos < v.samples.len());
+                            g.is_empty()
+                        })
                         .unwrap_or(true);
                     if empty && last_activity.elapsed() > Duration::from_secs(2) {
                         break;
@@ -153,7 +188,8 @@ fn audio_worker(rx: Receiver<PlayRequest>) {
 
 fn mix_into_f32(data: &mut [f32], channels: usize, voices: &VoiceList) {
     data.fill(0.0);
-    let Ok(mut guard) = voices.lock() else {
+    // Non-blocking try_lock on the real-time audio thread avoids priority inversion / glitches.
+    let Ok(mut guard) = voices.try_lock() else {
         return;
     };
     let frames = data.len() / channels.max(1);
@@ -169,7 +205,6 @@ fn mix_into_f32(data: &mut [f32], channels: usize, voices: &VoiceList) {
             }
         }
     }
-    guard.retain(|v| v.pos < v.samples.len());
 }
 
 /// Synthesizes crisp, short, non-fatiguing mechanical anime HUD audio cues.

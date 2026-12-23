@@ -73,8 +73,8 @@ pub fn render_wheel_into(
     cfg: &OrbitzConfig,
     dpi_scale: f32,
 ) {
-    pixmap.fill(Color::TRANSPARENT);
     if !state.visible {
+        pixmap.fill(Color::TRANSPARENT);
         return;
     }
 
@@ -83,6 +83,7 @@ pub fn render_wheel_into(
     let c = WHEEL_HALF_EXTENT * scale;
 
     if state.mode == WheelViewMode::MarkingTrailOnly {
+        pixmap.fill(Color::TRANSPARENT);
         if let Some(trail) = state.marking_trail {
             draw_marking_trail(pixmap, &theme, trail, scale);
         }
@@ -165,6 +166,7 @@ pub fn render_wheel_into(
     }
 
     if !used_static_cache {
+        pixmap.fill(Color::TRANSPARENT);
         draw_theme_backdrop(pixmap, &theme, c, r_inner, r_outer, bloom_eff, scale);
     }
 

@@ -3,14 +3,23 @@
 use crate::{HookConfig, OverlaySurface, PlatformInputEvent, PopupSurface, PopupWindowEvent};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use orbitz_core::{MonitorRect, Point2D, TriggerSpec};
-use orbitz_render::rgba_premul_to_bgra;
 use std::collections::HashMap;
+use std::io::{Seek, SeekFrom, Write};
+use std::os::fd::AsFd;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 use tiny_skia::Pixmap;
-use x11rb::connection::Connection;
+use wayland_client::globals::{GlobalListContents, registry_queue_init};
+use wayland_client::protocol::{
+    wl_buffer, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm,
+    wl_shm_pool, wl_surface,
+};
+use wayland_client::{Connection as WlConnection, Dispatch, QueueHandle, WEnum};
+use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
+use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::Event;
 use x11rb::protocol::randr::ConnectionExt as RandrExt;
 use x11rb::protocol::shape::{self, ConnectionExt as ShapeExt};
@@ -40,13 +49,15 @@ pub struct LinuxRuntime {
     hook_cfg: Arc<Mutex<HookConfig>>,
     wheel_active: Arc<AtomicBool>,
     swallow_clicks: Arc<AtomicBool>,
+    input_tx: Sender<PlatformInputEvent>,
+    x11_helper: Mutex<Option<(RustConnection, usize)>>,
 }
 
 impl LinuxRuntime {
     pub fn init(hook_cfg: HookConfig) -> Result<(Self, Receiver<PlatformInputEvent>), String> {
         let session = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
             log::info!(
-                "Linux Wayland session detected (XWayland ARGB + IPC `orbitz trigger` mode)"
+                "Linux Wayland session detected (native wlr-layer-shell / XWayland fallback + IPC `orbitz trigger`)"
             );
             LinuxSession::Wayland
         } else {
@@ -62,14 +73,17 @@ impl LinuxRuntime {
         let swallow_clicks = Arc::new(AtomicBool::new(false));
 
         // Spawn X11 XInput2 global input hook whenever DISPLAY is available (works natively on X11
-        // and provides pointer/click tracking under XWayland).
+        // and assists pointer/click tracking under XWayland).
         if std::env::var_os("DISPLAY").is_some() {
+            let tx_clone = tx.clone();
             let cfg_clone = Arc::clone(&shared_cfg);
             let active_clone = Arc::clone(&wheel_active);
             let _ = thread::Builder::new()
                 .name("orbitz-x11-hooks".to_string())
-                .spawn(move || run_x11_input_loop(tx, cfg_clone, active_clone));
+                .spawn(move || run_x11_input_loop(tx_clone, cfg_clone, active_clone));
         }
+
+        let x11_helper = RustConnection::connect(None).ok();
 
         Ok((
             Self {
@@ -77,14 +91,30 @@ impl LinuxRuntime {
                 hook_cfg: shared_cfg,
                 wheel_active,
                 swallow_clicks,
+                input_tx: tx,
+                x11_helper: Mutex::new(x11_helper),
             },
             rx,
         ))
     }
 
+    fn with_x11<T>(&self, f: impl FnOnce(&RustConnection, usize) -> T) -> Option<T> {
+        let mut guard = self.x11_helper.lock().ok()?;
+        if guard.is_none() && std::env::var_os("DISPLAY").is_some() {
+            *guard = RustConnection::connect(None).ok();
+        }
+        let (conn, screen_num) = guard.as_ref()?;
+        Some(f(conn, *screen_num))
+    }
+
     pub fn update_hook_config(&self, cfg: HookConfig) {
+        let paused = cfg.paused;
         if let Ok(mut guard) = self.hook_cfg.lock() {
             *guard = cfg;
+        }
+        if paused {
+            self.wheel_active.store(false, Ordering::Relaxed);
+            self.swallow_clicks.store(false, Ordering::Relaxed);
         }
     }
 
@@ -97,15 +127,27 @@ impl LinuxRuntime {
         match self.session {
             LinuxSession::X11 => Ok(Box::new(X11OverlaySurface::new(name)?)),
             LinuxSession::Wayland => {
-                // On Wayland, prefer XWayland/X11 ARGB surface when DISPLAY is set (standard on
-                // GNOME, KDE, Hyprland, Sway), falling back cleanly if pure headless Wayland.
+                // 1. Prefer native Wayland wlr-layer-shell (Hyprland, Sway, KDE Plasma 6, River,
+                //    Wayfire, Niri, Labwc, Cosmic) — zero XWayland cursor-isolation bugs!
+                match WaylandLayerOverlay::try_new(name, self.input_tx.clone()) {
+                    Ok(surf) => {
+                        log::info!("Using native Wayland zwlr_layer_shell_v1 overlay surface");
+                        return Ok(Box::new(surf));
+                    }
+                    Err(err) => {
+                        log::info!(
+                            "Wayland wlr-layer-shell unavailable ({err}); falling back to XWayland ARGB surface"
+                        );
+                    }
+                }
+                // 2. Fallback to XWayland/X11 ARGB surface (e.g., GNOME Mutter Wayland)
                 if std::env::var_os("DISPLAY").is_some()
                     && let Ok(surf) = X11OverlaySurface::new(name)
                 {
                     return Ok(Box::new(surf));
                 }
                 log::warn!(
-                    "Pure Wayland without XWayland DISPLAY detected; overlay surface running in fallback mode."
+                    "Neither Wayland wlr-layer-shell nor XWayland DISPLAY is available; overlay running in headless stub mode."
                 );
                 Ok(Box::new(WaylandLayerOverlayStub::new(name)))
             }
@@ -119,50 +161,142 @@ impl LinuxRuntime {
     pub fn pump_events(&self) {}
 
     pub fn cursor_position(&self) -> Point2D {
-        if let Ok((conn, screen_num)) = RustConnection::connect(None) {
-            return query_pointer_on_conn(&conn, screen_num);
+        if let Some(pt) = self.with_x11(query_pointer_on_conn) {
+            return pt;
         }
-        Point2D::new(960.0, 540.0)
+        let mon = self.primary_monitor();
+        mon.center()
     }
 
     pub fn monitor_at_point(&self, pt: Point2D) -> MonitorRect {
-        if let Ok((conn, screen_num)) = RustConnection::connect(None) {
-            return monitor_at_point_on_conn(&conn, screen_num, pt);
+        if let Some(mon) = self.with_x11(|c, s| monitor_at_point_on_conn(c, s, pt)) {
+            return mon;
         }
-        MonitorRect::default()
+        self.primary_monitor()
     }
 
     pub fn primary_monitor(&self) -> MonitorRect {
-        if let Ok((conn, screen_num)) = RustConnection::connect(None) {
-            return primary_monitor_on_conn(&conn, screen_num);
+        if let Some(mon) = self.with_x11(primary_monitor_on_conn) {
+            return mon;
         }
-        MonitorRect::default()
+        MonitorRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            scale_factor_x100: detect_linux_scale_x100(),
+        }
     }
 
     pub fn send_hotkey_chord(&self, keys: &[String]) {
         if keys.is_empty() {
             return;
         }
-        // Prefer native Pure-Rust X11 XTEST synthesis (zero external binaries needed on X11!)
-        if self.session == LinuxSession::X11 && send_x11_xtest_chord(keys) {
+        // Prefer native Pure-Rust X11 XTEST synthesis on X11 (zero external binaries needed!)
+        if self.session == LinuxSession::X11
+            && self
+                .with_x11(|c, s| send_x11_xtest_chord_on_conn(c, s, keys))
+                .unwrap_or(false)
+        {
             return;
         }
-        // Fallback for pure Wayland or if XTEST is unavailable
-        let chord = keys.join("+").to_ascii_lowercase();
-        if Command::new("xdotool")
-            .args(["key", "--clearmodifiers", &chord])
-            .spawn()
-            .is_err()
+        // Wayland-native hotkey synthesis via `wtype` with proper `-M mod -k key -m mod` flags
+        if self.session == LinuxSession::Wayland {
+            let wtype_args = build_wtype_args(keys);
+            if !wtype_args.is_empty() && Command::new("wtype").args(&wtype_args).spawn().is_ok() {
+                return;
+            }
+        }
+        // Fallback via `xdotool` with normalized X11 keysym names
+        let xdo_chord = build_xdotool_chord(keys);
+        if !xdo_chord.is_empty()
+            && Command::new("xdotool")
+                .args(["key", "--clearmodifiers", &xdo_chord])
+                .spawn()
+                .is_ok()
         {
-            let _ = Command::new("wtype").args(keys).spawn();
+            return;
+        }
+        let wtype_args = build_wtype_args(keys);
+        if !wtype_args.is_empty() {
+            let _ = Command::new("wtype").args(&wtype_args).spawn();
         }
     }
 
     pub fn trim_idle_memory(&self) {}
 
-    pub fn sleep_high_res(&self, dur: std::time::Duration) {
-        std::thread::sleep(dur);
+    pub fn sleep_high_res(&self, dur: Duration) {
+        thread::sleep(dur);
     }
+}
+
+fn build_wtype_args(keys: &[String]) -> Vec<String> {
+    let mut mods: Vec<&'static str> = Vec::new();
+    let mut tap_keys: Vec<String> = Vec::new();
+    for raw in keys {
+        let up = raw.trim().to_ascii_uppercase();
+        match up.as_str() {
+            "CTRL" | "CONTROL" => mods.push("ctrl"),
+            "ALT" | "OPTION" | "OPT" => mods.push("alt"),
+            "SHIFT" => mods.push("shift"),
+            "WIN" | "SUPER" | "META" | "CMD" => mods.push("logo"),
+            "SPACE" => tap_keys.push("space".to_string()),
+            "ENTER" | "RETURN" => tap_keys.push("Return".to_string()),
+            "TAB" => tap_keys.push("Tab".to_string()),
+            "ESC" | "ESCAPE" => tap_keys.push("Escape".to_string()),
+            "." | "PERIOD" | "DOT" => tap_keys.push("period".to_string()),
+            "," | "COMMA" => tap_keys.push("comma".to_string()),
+            other if !other.is_empty() => {
+                if other.len() == 1 {
+                    tap_keys.push(other.to_ascii_lowercase());
+                } else {
+                    tap_keys.push(other.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    if tap_keys.is_empty() {
+        return Vec::new();
+    }
+    let mut args = Vec::new();
+    for m in &mods {
+        args.push("-M".to_string());
+        args.push((*m).to_string());
+    }
+    for k in &tap_keys {
+        args.push("-k".to_string());
+        args.push(k.clone());
+    }
+    for m in mods.iter().rev() {
+        args.push("-m".to_string());
+        args.push((*m).to_string());
+    }
+    args
+}
+
+fn build_xdotool_chord(keys: &[String]) -> String {
+    let parts: Vec<String> = keys
+        .iter()
+        .filter_map(|raw| {
+            let up = raw.trim().to_ascii_uppercase();
+            match up.as_str() {
+                "CTRL" | "CONTROL" => Some("ctrl".to_string()),
+                "ALT" | "OPTION" | "OPT" => Some("alt".to_string()),
+                "SHIFT" => Some("shift".to_string()),
+                "WIN" | "SUPER" | "META" | "CMD" => Some("super".to_string()),
+                "SPACE" => Some("space".to_string()),
+                "ENTER" | "RETURN" => Some("Return".to_string()),
+                "TAB" => Some("Tab".to_string()),
+                "ESC" | "ESCAPE" => Some("Escape".to_string()),
+                "." | "PERIOD" | "DOT" => Some("period".to_string()),
+                "," | "COMMA" => Some("comma".to_string()),
+                other if !other.is_empty() => Some(other.to_ascii_lowercase()),
+                _ => None,
+            }
+        })
+        .collect();
+    parts.join("+")
 }
 
 fn detect_linux_scale_x100() -> u32 {
@@ -334,12 +468,13 @@ impl X11KeyMap {
     }
 }
 
-fn send_x11_xtest_chord(keys: &[String]) -> bool {
-    let Ok((conn, screen_num)) = RustConnection::connect(None) else {
-        return false;
-    };
+fn send_x11_xtest_chord_on_conn(
+    conn: &RustConnection,
+    screen_num: usize,
+    keys: &[String],
+) -> bool {
     let root = conn.setup().roots[screen_num].root;
-    let keymap = X11KeyMap::load(&conn);
+    let keymap = X11KeyMap::load(conn);
     let mut keycodes = Vec::with_capacity(keys.len());
     for k in keys {
         let Some(sym) = token_to_keysym(k) else {
@@ -428,7 +563,7 @@ impl ModState {
 }
 
 /// Pure-Rust X11 XInput2 raw event loop capturing global mouse triggers, keyboard chords,
-/// pointer motion (only while wheel active), and left-click confirmation.
+/// pointer motion (only while wheel active), left-click confirm, and right-click cancel.
 fn run_x11_input_loop(
     tx: Sender<PlatformInputEvent>,
     cfg: Arc<Mutex<HookConfig>>,
@@ -472,6 +607,11 @@ fn run_x11_input_loop(
                     let _ = tx.send(PlatformInputEvent::LeftClicked { cursor });
                     continue;
                 }
+                if btn.detail == 3 && is_active {
+                    active_trigger = None;
+                    let _ = tx.send(PlatformInputEvent::CancelPressed);
+                    continue;
+                }
                 let Ok(hook_cfg) = cfg.lock() else {
                     continue;
                 };
@@ -490,6 +630,7 @@ fn run_x11_input_loop(
                     && active_trigger.is_none()
                 {
                     active_trigger = Some(which);
+                    wheel_active.store(true, Ordering::Relaxed);
                     let cursor = query_pointer_on_conn(&conn, screen_num);
                     let monitor = monitor_at_point_on_conn(&conn, screen_num, cursor);
                     let _ = tx.send(PlatformInputEvent::WheelTriggerPressed { cursor, monitor });
@@ -548,6 +689,7 @@ fn run_x11_input_loop(
                     && active_trigger.is_none()
                 {
                     active_trigger = Some(which);
+                    wheel_active.store(true, Ordering::Relaxed);
                     let cursor = query_pointer_on_conn(&conn, screen_num);
                     let monitor = monitor_at_point_on_conn(&conn, screen_num, cursor);
                     let _ = tx.send(PlatformInputEvent::WheelTriggerPressed { cursor, monitor });
@@ -570,8 +712,15 @@ fn run_x11_input_loop(
                     ActiveTrigger::Fallback => &hook_cfg.fallback_trigger,
                 };
                 let released_chord = match spec {
-                    TriggerSpec::KeyChord { key, .. } => {
-                        was_mod
+                    TriggerSpec::KeyChord {
+                        ctrl,
+                        alt,
+                        shift,
+                        meta,
+                        key,
+                    } => {
+                        let has_mod = *ctrl || *alt || *shift || *meta;
+                        (was_mod && has_mod)
                             || keysym_to_token(sym)
                                 .map(|t| t.eq_ignore_ascii_case(key))
                                 .unwrap_or(false)
@@ -586,7 +735,6 @@ fn run_x11_input_loop(
                 }
             }
             Event::XinputRawMotion(_) if wheel_active.load(Ordering::Relaxed) => {
-                // Zero idle overhead: only query pointer coordinates while the wheel is open!
                 let cursor = query_pointer_on_conn(&conn, screen_num);
                 let _ = tx.send(PlatformInputEvent::PointerMoved { cursor });
             }
@@ -595,13 +743,29 @@ fn run_x11_input_loop(
     }
 }
 
-/// Pure-Rust X11 32-bit ARGB transparent click-through OverrideRedirect overlay (`x11rb`).
+fn write_rgba_premul_to_bgra(pixmap: &Pixmap, out: &mut Vec<u8>) {
+    let src = pixmap.data();
+    out.resize(src.len(), 0);
+    let (dst_chunks, _) = out.as_chunks_mut::<4>();
+    let (src_chunks, _) = src.as_chunks::<4>();
+    for (dst, chunk) in dst_chunks.iter_mut().zip(src_chunks.iter()) {
+        dst[0] = chunk[2]; // B
+        dst[1] = chunk[1]; // G
+        dst[2] = chunk[0]; // R
+        dst[3] = chunk[3]; // A
+    }
+}
+
+/// Pure-Rust X11 32-bit ARGB transparent click-through OverrideRedirect overlay (`x11rb`)
+/// with zero-allocation reused BGRA buffer and chunked PutImage for arbitrary HiDPI sizes.
 struct X11OverlaySurface {
     conn: RustConnection,
     win: u32,
     gc: u32,
+    colormap: u32,
     depth: u8,
     visible: bool,
+    bgra_buf: Vec<u8>,
 }
 
 impl X11OverlaySurface {
@@ -610,7 +774,6 @@ impl X11OverlaySurface {
             RustConnection::connect(None).map_err(|e| format!("X11 connect failed: {e}"))?;
         let screen = &conn.setup().roots[screen_num];
 
-        // Find 32-bit ARGB TrueColor visual for per-pixel transparency
         let (depth, visual) = screen
             .allowed_depths
             .iter()
@@ -645,7 +808,6 @@ impl X11OverlaySurface {
         )
         .map_err(|e| e.to_string())?;
 
-        // Hint compositors (Picom/KWin/Mutter) that this is a shadow-free notification overlay
         if let (Ok(wt_c), Ok(notif_c)) = (
             conn.intern_atom(false, b"_NET_WM_WINDOW_TYPE"),
             conn.intern_atom(false, b"_NET_WM_WINDOW_TYPE_NOTIFICATION"),
@@ -660,7 +822,6 @@ impl X11OverlaySurface {
             );
         }
 
-        // Set empty XShape input region so all mouse clicks pass straight through!
         let _ = conn.shape_rectangles(
             shape::SO::SET,
             shape::SK::INPUT,
@@ -680,8 +841,10 @@ impl X11OverlaySurface {
             conn,
             win,
             gc,
+            colormap,
             depth,
             visible: false,
+            bgra_buf: Vec::new(),
         })
     }
 }
@@ -690,7 +853,7 @@ impl OverlaySurface for X11OverlaySurface {
     fn show_pixmap(&mut self, screen_x: i32, screen_y: i32, pixmap: &Pixmap) {
         let w = pixmap.width() as u16;
         let h = pixmap.height() as u16;
-        let bgra = rgba_premul_to_bgra(pixmap);
+        write_rgba_premul_to_bgra(pixmap, &mut self.bgra_buf);
 
         let cfg = x11rb::protocol::xproto::ConfigureWindowAux::new()
             .x(screen_x)
@@ -704,18 +867,33 @@ impl OverlaySurface for X11OverlaySurface {
             let _ = self.conn.map_window(self.win);
             self.visible = true;
         }
-        let _ = self.conn.put_image(
-            ImageFormat::Z_PIXMAP,
-            self.win,
-            self.gc,
-            w,
-            h,
-            0,
-            0,
-            0,
-            self.depth,
-            &bgra,
-        );
+
+        // Send PutImage in safe horizontal strips well below X11 maximum_request_bytes
+        // so 2.0x / 3.0x HiDPI overlays (3.4 MB - 7.6 MB) never get dropped by any X server!
+        let row_bytes = (w as usize) * 4;
+        let max_req = self.conn.maximum_request_bytes().saturating_sub(64).max(4096);
+        let max_chunk_bytes = max_req.min(128 * 1024);
+        let rows_per_chunk = (max_chunk_bytes / row_bytes.max(1)).max(1) as u16;
+
+        let mut y = 0u16;
+        while y < h {
+            let chunk_h = rows_per_chunk.min(h - y);
+            let start = (y as usize) * row_bytes;
+            let end = start + (chunk_h as usize) * row_bytes;
+            let _ = self.conn.put_image(
+                ImageFormat::Z_PIXMAP,
+                self.win,
+                self.gc,
+                w,
+                chunk_h,
+                0,
+                y as i16,
+                0,
+                self.depth,
+                &self.bgra_buf[start..end],
+            );
+            y += chunk_h;
+        }
         let _ = self.conn.flush();
     }
 
@@ -725,10 +903,541 @@ impl OverlaySurface for X11OverlaySurface {
             let _ = self.conn.flush();
             self.visible = false;
         }
+        self.bgra_buf.clear();
+        self.bgra_buf.shrink_to_fit();
     }
 
     fn is_visible(&self) -> bool {
         self.visible
+    }
+}
+
+impl Drop for X11OverlaySurface {
+    fn drop(&mut self) {
+        let _ = self.conn.free_gc(self.gc);
+        let _ = self.conn.destroy_window(self.win);
+        let _ = self.conn.free_colormap(self.colormap);
+        let _ = self.conn.flush();
+    }
+}
+
+// --- Native Pure-Rust Wayland zwlr_layer_shell_v1 Overlay (Hyprland, Sway, KDE 6, River, etc.) ---
+
+enum WaylandCmd {
+    Show {
+        screen_x: i32,
+        screen_y: i32,
+        width: u32,
+        height: u32,
+        bgra: Vec<u8>,
+    },
+    Hide,
+    Shutdown,
+}
+
+struct WaylandAppState {
+    input_tx: Sender<PlatformInputEvent>,
+    origin_x: f32,
+    origin_y: f32,
+    scale: f32,
+    configured: bool,
+    pointer: Option<wl_pointer::WlPointer>,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
+}
+
+impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandAppState {
+    fn event(
+        _: &mut Self,
+        _: &wl_registry::WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &WlConnection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<wl_compositor::WlCompositor, ()> for WaylandAppState {
+    fn event(
+        _: &mut Self,
+        _: &wl_compositor::WlCompositor,
+        _: wl_compositor::Event,
+        _: &(),
+        _: &WlConnection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<wl_shm::WlShm, ()> for WaylandAppState {
+    fn event(
+        _: &mut Self,
+        _: &wl_shm::WlShm,
+        _: wl_shm::Event,
+        _: &(),
+        _: &WlConnection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<wl_shm_pool::WlShmPool, ()> for WaylandAppState {
+    fn event(
+        _: &mut Self,
+        _: &wl_shm_pool::WlShmPool,
+        _: wl_shm_pool::Event,
+        _: &(),
+        _: &WlConnection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<wl_buffer::WlBuffer, ()> for WaylandAppState {
+    fn event(
+        _: &mut Self,
+        _: &wl_buffer::WlBuffer,
+        _: wl_buffer::Event,
+        _: &(),
+        _: &WlConnection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<wl_surface::WlSurface, ()> for WaylandAppState {
+    fn event(
+        _: &mut Self,
+        _: &wl_surface::WlSurface,
+        _: wl_surface::Event,
+        _: &(),
+        _: &WlConnection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<wl_output::WlOutput, ()> for WaylandAppState {
+    fn event(
+        _: &mut Self,
+        _: &wl_output::WlOutput,
+        _: wl_output::Event,
+        _: &(),
+        _: &WlConnection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<zwlr_layer_shell_v1::ZwlrLayerShellV1, ()> for WaylandAppState {
+    fn event(
+        _: &mut Self,
+        _: &zwlr_layer_shell_v1::ZwlrLayerShellV1,
+        _: zwlr_layer_shell_v1::Event,
+        _: &(),
+        _: &WlConnection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, ()> for WaylandAppState {
+    fn event(
+        state: &mut Self,
+        surface: &zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+        event: zwlr_layer_surface_v1::Event,
+        _: &(),
+        _: &WlConnection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_layer_surface_v1::Event::Configure { serial, .. } => {
+                surface.ack_configure(serial);
+                state.configured = true;
+            }
+            zwlr_layer_surface_v1::Event::Closed => {
+                let _ = state.input_tx.send(PlatformInputEvent::CancelPressed);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_seat::WlSeat, ()> for WaylandAppState {
+    fn event(
+        state: &mut Self,
+        seat: &wl_seat::WlSeat,
+        event: wl_seat::Event,
+        _: &(),
+        _: &WlConnection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wl_seat::Event::Capabilities {
+            capabilities: WEnum::Value(caps),
+        } = event
+        {
+            if caps.contains(wl_seat::Capability::Pointer) && state.pointer.is_none() {
+                state.pointer = Some(seat.get_pointer(qh, ()));
+            }
+            if caps.contains(wl_seat::Capability::Keyboard) && state.keyboard.is_none() {
+                state.keyboard = Some(seat.get_keyboard(qh, ()));
+            }
+        }
+    }
+}
+
+impl Dispatch<wl_pointer::WlPointer, ()> for WaylandAppState {
+    fn event(
+        state: &mut Self,
+        _: &wl_pointer::WlPointer,
+        event: wl_pointer::Event,
+        _: &(),
+        _: &WlConnection,
+        _: &QueueHandle<Self>,
+    ) {
+        const BTN_LEFT: u32 = 0x110;
+        const BTN_RIGHT: u32 = 0x111;
+        match event {
+            wl_pointer::Event::Enter {
+                surface_x,
+                surface_y,
+                ..
+            }
+            | wl_pointer::Event::Motion {
+                surface_x,
+                surface_y,
+                ..
+            } => {
+                let cursor = Point2D::new(
+                    state.origin_x + surface_x as f32 * state.scale,
+                    state.origin_y + surface_y as f32 * state.scale,
+                );
+                let _ = state.input_tx.send(PlatformInputEvent::PointerMoved { cursor });
+            }
+            wl_pointer::Event::Button {
+                button,
+                state: WEnum::Value(wl_pointer::ButtonState::Pressed),
+                ..
+            } => {
+                if button == BTN_LEFT {
+                    let _ = state.input_tx.send(PlatformInputEvent::LeftClicked {
+                        cursor: Point2D::new(
+                            state.origin_x
+                                + orbitz_core::fsm::WHEEL_HALF_EXTENT * state.scale,
+                            state.origin_y
+                                + orbitz_core::fsm::WHEEL_HALF_EXTENT * state.scale,
+                        ),
+                    });
+                } else if button == BTN_RIGHT {
+                    let _ = state.input_tx.send(PlatformInputEvent::CancelPressed);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandAppState {
+    fn event(
+        state: &mut Self,
+        _: &wl_keyboard::WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &WlConnection,
+        _: &QueueHandle<Self>,
+    ) {
+        const KEY_ESC: u32 = 1;
+        if let wl_keyboard::Event::Key {
+            key,
+            state: WEnum::Value(wl_keyboard::KeyState::Pressed),
+            ..
+        } = event
+            && key == KEY_ESC
+        {
+            let _ = state.input_tx.send(PlatformInputEvent::CancelPressed);
+        }
+    }
+}
+
+struct WaylandActiveSurface {
+    wl_surface: wl_surface::WlSurface,
+    layer_surface: zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+    shm_pool: Option<wl_shm_pool::WlShmPool>,
+    buffer: Option<wl_buffer::WlBuffer>,
+    shm_file: Option<std::fs::File>,
+    width: u32,
+    height: u32,
+}
+
+impl WaylandActiveSurface {
+    fn destroy(mut self) {
+        if let Some(buf) = self.buffer.take() {
+            buf.destroy();
+        }
+        if let Some(pool) = self.shm_pool.take() {
+            pool.destroy();
+        }
+        self.layer_surface.destroy();
+        self.wl_surface.destroy();
+        self.shm_file = None;
+    }
+}
+
+fn create_shm_file(size: usize) -> std::io::Result<std::fs::File> {
+    let base_dir = if std::path::Path::new("/dev/shm").is_dir() {
+        std::path::PathBuf::from("/dev/shm")
+    } else {
+        std::env::temp_dir()
+    };
+    let pid = std::process::id();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let path = base_dir.join(format!("orbitz-wl-{pid}-{nanos}.shm"));
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&path)?;
+    // Unlink immediately so no temp file ever remains on disk even on abrupt exit!
+    let _ = std::fs::remove_file(&path);
+    file.set_len(size as u64)?;
+    Ok(file)
+}
+
+struct WaylandLayerOverlay {
+    cmd_tx: Sender<WaylandCmd>,
+    visible: bool,
+}
+
+impl WaylandLayerOverlay {
+    fn try_new(name: &str, input_tx: Sender<PlatformInputEvent>) -> Result<Self, String> {
+        let conn = WlConnection::connect_to_env().map_err(|e| format!("Wayland connect: {e}"))?;
+        let (globals, mut queue) =
+            registry_queue_init::<WaylandAppState>(&conn).map_err(|e| format!("Wayland globals: {e}"))?;
+        let qh = queue.handle();
+
+        let compositor: wl_compositor::WlCompositor = globals
+            .bind(&qh, 1..=6, ())
+            .map_err(|e| format!("wl_compositor: {e}"))?;
+        let shm: wl_shm::WlShm = globals
+            .bind(&qh, 1..=1, ())
+            .map_err(|e| format!("wl_shm: {e}"))?;
+        let layer_shell: zwlr_layer_shell_v1::ZwlrLayerShellV1 = globals
+            .bind(&qh, 1..=4, ())
+            .map_err(|e| format!("zwlr_layer_shell_v1: {e}"))?;
+        let _seat: Option<wl_seat::WlSeat> = globals.bind(&qh, 1..=9, ()).ok();
+
+        let (cmd_tx, cmd_rx) = unbounded::<WaylandCmd>();
+        let surface_ns = name.to_string();
+
+        thread::Builder::new()
+            .name("orbitz-wayland-overlay".to_string())
+            .spawn(move || {
+                let mut state = WaylandAppState {
+                    input_tx,
+                    origin_x: 0.0,
+                    origin_y: 0.0,
+                    scale: 1.0,
+                    configured: false,
+                    pointer: None,
+                    keyboard: None,
+                };
+                let _ = queue.roundtrip(&mut state);
+                let mut active: Option<WaylandActiveSurface> = None;
+
+                loop {
+                    let next_cmd = if active.is_some() {
+                        match cmd_rx.try_recv() {
+                            Ok(c) => Some(c),
+                            Err(crossbeam_channel::TryRecvError::Empty) => None,
+                            Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                                Some(WaylandCmd::Shutdown)
+                            }
+                        }
+                    } else {
+                        match cmd_rx.recv() {
+                            Ok(c) => Some(c),
+                            Err(_) => Some(WaylandCmd::Shutdown),
+                        }
+                    };
+
+                    if let Some(cmd) = next_cmd {
+                        match cmd {
+                            WaylandCmd::Shutdown => {
+                                if let Some(s) = active.take() {
+                                    s.destroy();
+                                    let _ = conn.flush();
+                                }
+                                break;
+                            }
+                            WaylandCmd::Hide => {
+                                if let Some(s) = active.take() {
+                                    s.destroy();
+                                    let _ = conn.flush();
+                                }
+                                continue;
+                            }
+                            WaylandCmd::Show {
+                                screen_x,
+                                screen_y,
+                                width,
+                                height,
+                                bgra,
+                            } => {
+                                let scale = (width as f32
+                                    / orbitz_core::fsm::WHEEL_SURFACE_LOGICAL_SIZE)
+                                    .clamp(1.0, 3.0);
+                                let scale_int = scale.round().clamp(1.0, 3.0) as i32;
+                                let logical_w = (width as f32 / scale).round().max(1.0) as u32;
+                                let logical_h = (height as f32 / scale).round().max(1.0) as u32;
+                                let logical_x = (screen_x as f32 / scale).round() as i32;
+                                let logical_y = (screen_y as f32 / scale).round() as i32;
+                                state.origin_x = screen_x as f32;
+                                state.origin_y = screen_y as f32;
+                                state.scale = scale;
+
+                                if active.is_none() {
+                                    let wl_surface = compositor.create_surface(&qh, ());
+                                    let layer_surface = layer_shell.get_layer_surface(
+                                        &wl_surface,
+                                        None,
+                                        zwlr_layer_shell_v1::Layer::Overlay,
+                                        surface_ns.clone(),
+                                        &qh,
+                                        (),
+                                    );
+                                    layer_surface.set_anchor(
+                                        zwlr_layer_surface_v1::Anchor::Top
+                                            | zwlr_layer_surface_v1::Anchor::Left,
+                                    );
+                                    layer_surface.set_exclusive_zone(-1);
+                                    layer_surface.set_keyboard_interactivity(
+                                        zwlr_layer_surface_v1::KeyboardInteractivity::OnDemand,
+                                    );
+                                    layer_surface.set_size(logical_w, logical_h);
+                                    layer_surface.set_margin(logical_y, 0, 0, logical_x);
+                                    wl_surface.set_buffer_scale(scale_int);
+                                    wl_surface.commit();
+                                    state.configured = false;
+                                    let _ = queue.roundtrip(&mut state);
+                                    active = Some(WaylandActiveSurface {
+                                        wl_surface,
+                                        layer_surface,
+                                        shm_pool: None,
+                                        buffer: None,
+                                        shm_file: None,
+                                        width: 0,
+                                        height: 0,
+                                    });
+                                }
+
+                                if let Some(surf) = active.as_mut() {
+                                    surf.layer_surface.set_size(logical_w, logical_h);
+                                    surf.layer_surface.set_margin(logical_y, 0, 0, logical_x);
+                                    surf.wl_surface.set_buffer_scale(scale_int);
+
+                                    if surf.width != width || surf.height != height || surf.shm_file.is_none() {
+                                        if let Some(b) = surf.buffer.take() {
+                                            b.destroy();
+                                        }
+                                        if let Some(p) = surf.shm_pool.take() {
+                                            p.destroy();
+                                        }
+                                        if let Ok(file) = create_shm_file(bgra.len()) {
+                                            let pool = shm.create_pool(
+                                                file.as_fd(),
+                                                bgra.len() as i32,
+                                                &qh,
+                                                (),
+                                            );
+                                            let buffer = pool.create_buffer(
+                                                0,
+                                                width as i32,
+                                                height as i32,
+                                                (width * 4) as i32,
+                                                wl_shm::Format::Argb8888,
+                                                &qh,
+                                                (),
+                                            );
+                                            surf.shm_file = Some(file);
+                                            surf.shm_pool = Some(pool);
+                                            surf.buffer = Some(buffer);
+                                            surf.width = width;
+                                            surf.height = height;
+                                        }
+                                    }
+
+                                    if let (Some(file), Some(buf)) =
+                                        (surf.shm_file.as_mut(), surf.buffer.as_ref())
+                                        && file.seek(SeekFrom::Start(0)).is_ok()
+                                        && file.write_all(&bgra).is_ok()
+                                    {
+                                        surf.wl_surface.attach(Some(buf), 0, 0);
+                                        surf.wl_surface.damage_buffer(
+                                            0,
+                                            0,
+                                            width as i32,
+                                            height as i32,
+                                        );
+                                        surf.wl_surface.commit();
+                                    }
+                                    let _ = conn.flush();
+                                }
+                            }
+                        }
+                    }
+
+                    if active.is_some() {
+                        let _ = queue.dispatch_pending(&mut state);
+                        let _ = conn.flush();
+                        if let Some(guard) = conn.prepare_read() {
+                            let _ = guard.read();
+                        }
+                        let _ = queue.dispatch_pending(&mut state);
+                        thread::sleep(Duration::from_millis(3));
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+
+        Ok(Self {
+            cmd_tx,
+            visible: false,
+        })
+    }
+}
+
+impl OverlaySurface for WaylandLayerOverlay {
+    fn show_pixmap(&mut self, screen_x: i32, screen_y: i32, pixmap: &Pixmap) {
+        let mut bgra = Vec::new();
+        write_rgba_premul_to_bgra(pixmap, &mut bgra);
+        let _ = self.cmd_tx.send(WaylandCmd::Show {
+            screen_x,
+            screen_y,
+            width: pixmap.width(),
+            height: pixmap.height(),
+            bgra,
+        });
+        self.visible = true;
+    }
+
+    fn hide(&mut self) {
+        if self.visible {
+            let _ = self.cmd_tx.send(WaylandCmd::Hide);
+            self.visible = false;
+        }
+    }
+
+    fn is_visible(&self) -> bool {
+        self.visible
+    }
+}
+
+impl Drop for WaylandLayerOverlay {
+    fn drop(&mut self) {
+        let _ = self.cmd_tx.send(WaylandCmd::Shutdown);
     }
 }
 
@@ -780,4 +1489,35 @@ impl PopupSurface for NoopPopupSurface {
     fn poll_event(&mut self) -> Option<PopupWindowEvent> {
         None
     }
+}
+
+pub(crate) fn sync_start_at_login(enabled: bool) -> Result<(), String> {
+    let config_dir = if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+        && !xdg.trim().is_empty()
+    {
+        std::path::PathBuf::from(xdg)
+    } else {
+        let home = std::env::var("HOME").map_err(|_| "HOME environment variable not set".to_string())?;
+        std::path::PathBuf::from(home).join(".config")
+    };
+    let autostart_dir = config_dir.join("autostart");
+    let desktop_path = autostart_dir.join("orbitz.desktop");
+    if enabled {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&autostart_dir).map_err(|e| e.to_string())?;
+        let entry = format!(
+            "[Desktop Entry]\n\
+             Type=Application\n\
+             Name=Orbitz\n\
+             Comment=Ultra-lightweight Pure Rust anime-tactical radial quick-menu\n\
+             Exec=\"{}\"\n\
+             Terminal=false\n\
+             X-GNOME-Autostart-enabled=true\n",
+            exe.display()
+        );
+        std::fs::write(&desktop_path, entry).map_err(|e| e.to_string())?;
+    } else if desktop_path.exists() {
+        let _ = std::fs::remove_file(&desktop_path);
+    }
+    Ok(())
 }

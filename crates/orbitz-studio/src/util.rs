@@ -62,19 +62,48 @@ pub(crate) fn domain_label_from_url(raw: &str) -> String {
     }
 }
 
-/// Zero-dependency OS clipboard text reader for 1-click `PASTE URL` / `Ctrl+V` inside Studio.
+/// Zero-dependency native OS clipboard text reader for instant 1-click `PASTE URL` / `Ctrl+V`.
 pub(crate) fn read_system_clipboard_text() -> Option<String> {
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let out = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-Command", "Get-Clipboard -Raw"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .ok()?;
-        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if s.is_empty() { None } else { Some(s) }
+        use std::ffi::c_void;
+        const CF_UNICODETEXT: u32 = 13;
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn OpenClipboard(hwnd: *mut c_void) -> i32;
+            fn CloseClipboard() -> i32;
+            fn GetClipboardData(format: u32) -> *mut c_void;
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GlobalLock(hmem: *mut c_void) -> *const u16;
+            fn GlobalUnlock(hmem: *mut c_void) -> i32;
+        }
+        unsafe {
+            if OpenClipboard(std::ptr::null_mut()) == 0 {
+                return None;
+            }
+            let handle = GetClipboardData(CF_UNICODETEXT);
+            let out = if !handle.is_null() {
+                let ptr = GlobalLock(handle);
+                if !ptr.is_null() {
+                    let mut len = 0usize;
+                    while *ptr.add(len) != 0 && len < 65_536 {
+                        len += 1;
+                    }
+                    let slice = std::slice::from_raw_parts(ptr, len);
+                    let text = String::from_utf16_lossy(slice).trim().to_string();
+                    GlobalUnlock(handle);
+                    if text.is_empty() { None } else { Some(text) }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            CloseClipboard();
+            out
+        }
     }
     #[cfg(target_os = "macos")]
     {
@@ -87,6 +116,7 @@ pub(crate) fn read_system_clipboard_text() -> Option<String> {
         for (cmd, args) in [
             ("wl-paste", &["-n"][..]),
             ("xclip", &["-o", "-selection", "clipboard"][..]),
+            ("xsel", &["-ob"][..]),
         ] {
             if let Ok(out) = std::process::Command::new(cmd).args(args).output()
                 && out.status.success()

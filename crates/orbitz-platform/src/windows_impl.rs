@@ -17,8 +17,13 @@ use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, HBITMAP, HDC, HGDIOBJ, HMONITOR, MONITOR_DEFAULTTOPRIMARY,
     MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, ReleaseDC, SelectObject,
 };
+use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{SETPROCESSWORKINGSETSIZEEX_FLAGS, SetProcessWorkingSetSizeEx};
+use windows::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW, RegOpenKeyExW,
+    RegSetValueExW,
+};
 use windows::Win32::System::Threading::{
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, GetCurrentProcess, INFINITE,
     SetWaitableTimer, WaitForSingleObject,
@@ -30,17 +35,18 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
     KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LMENU,
-    VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_SHIFT,
+    VK_LSHIFT, VK_LWIN, VK_MBUTTON, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
+    VK_XBUTTON1, VK_XBUTTON2,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
-    GetMessageW, HHOOK, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT, PM_REMOVE, PeekMessageW,
-    RegisterClassW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, SetForegroundWindow, SetWindowsHookExW,
-    ShowWindow, TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WH_KEYBOARD_LL, WH_MOUSE_LL,
-    WM_ACTIVATE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-    WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
-    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-    WS_POPUP,
+    GetMessageW, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT,
+    PM_REMOVE, PeekMessageW, RegisterClassW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE,
+    SetForegroundWindow, SetWindowsHookExW, ShowWindow, TranslateMessage, ULW_ALPHA,
+    UpdateLayeredWindow, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_ACTIVATE, WM_KEYDOWN, WM_KEYUP,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN,
+    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -48,6 +54,7 @@ struct HookSharedState {
     tx: Sender<PlatformInputEvent>,
     cfg: HookConfig,
     wheel_trigger_held: bool,
+    held_mouse_vk: Option<VIRTUAL_KEY>,
     held_kbd_vk: Option<u32>,
     held_kbd_has_mod: bool,
 }
@@ -76,6 +83,7 @@ impl WindowsRuntime {
                 guard.tx = tx;
                 guard.cfg = hook_cfg;
                 guard.wheel_trigger_held = false;
+                guard.held_mouse_vk = None;
                 guard.held_kbd_vk = None;
                 guard.held_kbd_has_mod = false;
             }
@@ -84,6 +92,7 @@ impl WindowsRuntime {
                 tx,
                 cfg: hook_cfg,
                 wheel_trigger_held: false,
+                held_mouse_vk: None,
                 held_kbd_vk: None,
                 held_kbd_has_mod: false,
             }));
@@ -109,10 +118,16 @@ impl WindowsRuntime {
         if let Some(lock) = HOOK_STATE.get()
             && let Ok(mut guard) = lock.lock()
         {
+            let paused = cfg.paused;
             guard.cfg = cfg;
             guard.wheel_trigger_held = false;
+            guard.held_mouse_vk = None;
             guard.held_kbd_vk = None;
             guard.held_kbd_has_mod = false;
+            if paused {
+                WHEEL_ACTIVE.store(false, Ordering::Relaxed);
+                SWALLOW_CLICKS.store(false, Ordering::Relaxed);
+            }
         }
     }
 
@@ -278,22 +293,26 @@ unsafe fn monitor_info_to_rect(hmon: HMONITOR) -> MonitorRect {
     }
 }
 
-fn is_mouse_trigger_match(trigger: &TriggerSpec, msg: u32, mouse_data: u32) -> Option<bool> {
+fn is_mouse_trigger_match(
+    trigger: &TriggerSpec,
+    msg: u32,
+    mouse_data: u32,
+) -> Option<(bool, VIRTUAL_KEY)> {
     let xbutton = ((mouse_data >> 16) & 0xFFFF) as u16;
     match trigger {
         TriggerSpec::Mouse4 => match msg {
-            WM_XBUTTONDOWN if xbutton == 1 => Some(true),
-            WM_XBUTTONUP if xbutton == 1 => Some(false),
+            WM_XBUTTONDOWN if xbutton == 1 => Some((true, VK_XBUTTON1)),
+            WM_XBUTTONUP if xbutton == 1 => Some((false, VK_XBUTTON1)),
             _ => None,
         },
         TriggerSpec::Mouse5 => match msg {
-            WM_XBUTTONDOWN if xbutton == 2 => Some(true),
-            WM_XBUTTONUP if xbutton == 2 => Some(false),
+            WM_XBUTTONDOWN if xbutton == 2 => Some((true, VK_XBUTTON2)),
+            WM_XBUTTONUP if xbutton == 2 => Some((false, VK_XBUTTON2)),
             _ => None,
         },
         TriggerSpec::MouseMiddle => match msg {
-            WM_MBUTTONDOWN => Some(true),
-            WM_MBUTTONUP => Some(false),
+            WM_MBUTTONDOWN => Some((true, VK_MBUTTON)),
+            WM_MBUTTONUP => Some((false, VK_MBUTTON)),
             _ => None,
         },
         TriggerSpec::KeyChord { .. } => None,
@@ -316,20 +335,36 @@ unsafe extern "system" fn low_level_mouse_proc(
         }
 
         let info = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
+        if (info.flags & LLMHF_INJECTED) != 0 {
+            return unsafe { CallNextHookEx(HHOOK::default(), code, wparam, lparam) };
+        }
         let cursor = Point2D::new(info.pt.x as f32, info.pt.y as f32);
 
         if let Some(lock) = HOOK_STATE.get()
             && let Ok(mut guard) = lock.try_lock()
             && !guard.cfg.paused
         {
+            // Self-heal if Windows dropped a mouse-up over an elevated (Admin/UAC) window!
+            if guard.wheel_trigger_held
+                && let Some(held_vk) = guard.held_mouse_vk
+                && !is_vk_down(held_vk)
+            {
+                guard.wheel_trigger_held = false;
+                guard.held_mouse_vk = None;
+                let _ = guard
+                    .tx
+                    .try_send(PlatformInputEvent::WheelTriggerReleased { cursor });
+            }
+
             let trigger_match =
                 is_mouse_trigger_match(&guard.cfg.primary_trigger, msg, info.mouseData).or_else(
                     || is_mouse_trigger_match(&guard.cfg.fallback_trigger, msg, info.mouseData),
                 );
 
-            if let Some(pressed) = trigger_match {
+            if let Some((pressed, btn_vk)) = trigger_match {
                 if pressed && !guard.wheel_trigger_held {
                     guard.wheel_trigger_held = true;
+                    guard.held_mouse_vk = Some(btn_vk);
                     WHEEL_ACTIVE.store(true, Ordering::Relaxed);
                     let monitor = monitor_rect_from_point(cursor);
                     let _ = guard
@@ -337,6 +372,7 @@ unsafe extern "system" fn low_level_mouse_proc(
                         .try_send(PlatformInputEvent::WheelTriggerPressed { cursor, monitor });
                 } else if !pressed && guard.wheel_trigger_held {
                     guard.wheel_trigger_held = false;
+                    guard.held_mouse_vk = None;
                     let _ = guard
                         .tx
                         .try_send(PlatformInputEvent::WheelTriggerReleased { cursor });
@@ -356,16 +392,17 @@ unsafe extern "system" fn low_level_mouse_proc(
                         let _ = guard
                             .tx
                             .try_send(PlatformInputEvent::LeftClicked { cursor });
-                        if SWALLOW_CLICKS.load(Ordering::Relaxed) {
+                        if active || SWALLOW_CLICKS.load(Ordering::Relaxed) {
                             return LRESULT(1);
                         }
                     }
                     WM_RBUTTONDOWN => {
                         guard.wheel_trigger_held = false;
+                        guard.held_mouse_vk = None;
                         guard.held_kbd_vk = None;
                         guard.held_kbd_has_mod = false;
                         let _ = guard.tx.try_send(PlatformInputEvent::CancelPressed);
-                        if SWALLOW_CLICKS.load(Ordering::Relaxed) {
+                        if active || SWALLOW_CLICKS.load(Ordering::Relaxed) {
                             return LRESULT(1);
                         }
                     }
@@ -381,10 +418,24 @@ fn is_vk_down(vk: VIRTUAL_KEY) -> bool {
     unsafe { (GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000) != 0 }
 }
 
+fn is_win_down() -> bool {
+    is_vk_down(VK_LWIN) || is_vk_down(VK_RWIN)
+}
+
 fn is_modifier_vk(vk_code: u32) -> bool {
     matches!(
         VIRTUAL_KEY(vk_code as u16),
-        VK_MENU | VK_LMENU | VK_RMENU | VK_CONTROL | VK_LCONTROL | VK_RCONTROL | VK_SHIFT | VK_LSHIFT | VK_RSHIFT | VK_LWIN
+        VK_MENU
+            | VK_LMENU
+            | VK_RMENU
+            | VK_CONTROL
+            | VK_LCONTROL
+            | VK_RCONTROL
+            | VK_SHIFT
+            | VK_LSHIFT
+            | VK_RSHIFT
+            | VK_LWIN
+            | VK_RWIN
     )
 }
 
@@ -406,7 +457,7 @@ fn key_chord_matches(spec: &TriggerSpec, vk_code: u32) -> Option<bool> {
     if is_vk_down(VK_CONTROL) == *ctrl
         && is_vk_down(VK_MENU) == *alt
         && is_vk_down(VK_SHIFT) == *shift
-        && is_vk_down(VK_LWIN) == *meta
+        && is_win_down() == *meta
     {
         Some(*ctrl || *alt || *shift || *meta)
     } else {
@@ -421,6 +472,10 @@ unsafe extern "system" fn low_level_kbd_proc(
 ) -> LRESULT {
     if code >= 0 {
         let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        // Ignore synthetic/injected keystrokes (e.g., Orbitz's own `SendInput` hotkey chords!)
+        if (info.flags.0 & LLKHF_INJECTED.0) != 0 {
+            return unsafe { CallNextHookEx(HHOOK::default(), code, wparam, lparam) };
+        }
         let msg = wparam.0 as u32;
         let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
         let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
@@ -434,6 +489,7 @@ unsafe extern "system" fn low_level_kbd_proc(
                 && WHEEL_ACTIVE.load(Ordering::Relaxed)
             {
                 guard.wheel_trigger_held = false;
+                guard.held_mouse_vk = None;
                 guard.held_kbd_vk = None;
                 guard.held_kbd_has_mod = false;
                 let _ = guard.tx.try_send(PlatformInputEvent::CancelPressed);
@@ -442,7 +498,6 @@ unsafe extern "system" fn low_level_kbd_proc(
 
             // Self-heal if Windows dropped a WM_KEYUP (e.g., UAC/elevated window or Win+L lock screen)
             if guard.wheel_trigger_held
-                && !WHEEL_ACTIVE.load(Ordering::Relaxed)
                 && let Some(held_vk) = guard.held_kbd_vk
                 && !is_vk_down(VIRTUAL_KEY(held_vk as u16))
             {
@@ -1029,4 +1084,55 @@ impl Drop for Win32LayeredPopup {
             let _ = DestroyWindow(self.hwnd);
         }
     }
+}
+
+pub(crate) fn attach_parent_console() {
+    unsafe {
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
+pub(crate) fn sync_start_at_login(enabled: bool) -> Result<(), String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+
+    let mut hkey = HKEY::default();
+    let status = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Run"),
+            0,
+            KEY_SET_VALUE,
+            &mut hkey,
+        )
+    };
+    if status.is_err() {
+        return Err(format!("Failed to open HKCU Run registry key: {status:?}"));
+    }
+
+    let result = if enabled {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let quoted = format!("\"{}\"", exe.display());
+        let wide: Vec<u16> = OsStr::new(&quoted)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let bytes = unsafe {
+            std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2)
+        };
+        let st = unsafe { RegSetValueExW(hkey, w!("Orbitz"), 0, REG_SZ, Some(bytes)) };
+        if st.is_ok() {
+            Ok(())
+        } else {
+            Err(format!("Failed to write Orbitz autostart value: {st:?}"))
+        }
+    } else {
+        let _ = unsafe { RegDeleteValueW(hkey, w!("Orbitz")) };
+        Ok(())
+    };
+
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+    result
 }

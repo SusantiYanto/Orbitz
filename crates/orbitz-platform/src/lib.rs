@@ -132,3 +132,26 @@ impl PlatformRuntime {
         self.inner.sleep_high_res(dur);
     }
 }
+
+/// Attaches to the parent console on Windows release builds (`windows_subsystem = "windows"`)
+/// so CLI subcommands (`--help`, `bench`, `trigger`, `quit`, etc.) print cleanly to terminals.
+pub fn attach_parent_console() {
+    #[cfg(target_os = "windows")]
+    windows_impl::attach_parent_console();
+}
+
+/// Synchronizes OS auto-start registration with `general.start_at_login` in `orbitz.toml`.
+pub fn sync_start_at_login(enabled: bool) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        windows_impl::sync_start_at_login(enabled)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux_impl::sync_start_at_login(enabled)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_impl::sync_start_at_login(enabled)
+    }
+}

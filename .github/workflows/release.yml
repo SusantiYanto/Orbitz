@@ -1,4 +1,4 @@
-name: Release (Windows, macOS & Linux)
+name: Release (Windows, Linux & macOS — 20 Packages)
 
 on:
   push:
@@ -18,127 +18,381 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build:
+  prepare:
+    runs-on: ubuntu-22.04
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VER="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+  build-windows:
+    needs: prepare
+    name: Windows (${{ matrix.arch }})
+    runs-on: windows-latest
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
+          - arch: x64
             target: x86_64-pc-windows-msvc
-            artifact: orbitz-windows-x86_64
-            ext: zip
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            artifact: orbitz-linux-x86_64
-            ext: tar.gz
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            artifact: orbitz-macos-arm64
-            ext: tar.gz
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            artifact: orbitz-macos-x86_64
-            ext: tar.gz
-
-    runs-on: ${{ matrix.os }}
+            wix_arch: x64
+          - arch: x86
+            target: i686-pc-windows-msvc
+            wix_arch: x86
+          - arch: arm64
+            target: aarch64-pc-windows-msvc
+            wix_arch: arm64
     steps:
       - uses: actions/checkout@v4
-
-      - name: Determine release tag
-        id: tag
-        shell: bash
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "name=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Install Linux system libraries
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config \
-            libasound2-dev \
-            libgtk-3-dev \
-            libayatana-appindicator3-dev
 
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: win-${{ matrix.arch }}
 
       - name: Build release binary
         run: cargo build --release --target ${{ matrix.target }}
 
-      - name: Package Windows ZIP
-        if: runner.os == 'Windows'
+      - name: Package Portable ZIP
         shell: pwsh
         run: |
-          $tag = "${{ steps.tag.outputs.name }}"
-          $dir = "dist/${{ matrix.artifact }}-$tag"
-          New-Item -ItemType Directory -Force -Path $dir | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/orbitz.exe" "$dir/orbitz.exe"
-          Copy-Item "README.md" "$dir/README.md"
-          Copy-Item "LICENSE" "$dir/LICENSE"
-          New-Item -ItemType Directory -Force -Path "release" | Out-Null
-          Compress-Archive -Path "$dir/*" -DestinationPath "release/${{ matrix.artifact }}-$tag.zip" -Force
+          $ver = "${{ needs.prepare.outputs.version }}"
+          $arch = "${{ matrix.arch }}"
+          $bin = "target\${{ matrix.target }}\release\orbitz.exe"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
 
-      - name: Package Linux / macOS TAR.GZ
-        if: runner.os != 'Windows'
-        shell: bash
+          $stage = "dist\stage_${arch}"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item $bin "$stage\orbitz.exe"
+          Copy-Item README.md, LICENSE "$stage\"
+          Compress-Archive -Path "$stage\*" -DestinationPath "dist\Orbitz_${ver}_windows-${arch}-portable.zip" -Force
+          Remove-Item -Recurse -Force $stage
+
+      - name: Build Inno Setup installer (-setup.exe)
+        shell: pwsh
         run: |
-          TAG="${{ steps.tag.outputs.name }}"
-          DIR="dist/${{ matrix.artifact }}-${TAG}"
-          mkdir -p "$DIR" release
-          cp "target/${{ matrix.target }}/release/orbitz" "$DIR/orbitz"
-          chmod +x "$DIR/orbitz"
-          cp README.md LICENSE "$DIR/"
-          if [ "${{ runner.os }}" = "Linux" ]; then
-            cp docs/wayland-setup.md "$DIR/"
-          fi
-          tar -C dist -czf "release/${{ matrix.artifact }}-${TAG}.tar.gz" "${{ matrix.artifact }}-${TAG}"
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            if (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe") {
+              $isccPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            } else {
+              choco install innosetup -y --no-progress
+              $isccPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            }
+          } else {
+            $isccPath = $iscc.Source
+          }
+          $binFull = (Resolve-Path "target\${{ matrix.target }}\release\orbitz.exe").Path
+          & $isccPath `
+            "/DAppVersion=${{ needs.prepare.outputs.version }}" `
+            "/DAppArch=${{ matrix.arch }}" `
+            "/DBinaryPath=$binFull" `
+            "packaging\windows\orbitz.iss"
+
+      - name: Build WiX MSI installer (.msi)
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+          if (-not (Get-Command wix -ErrorAction SilentlyContinue)) {
+            dotnet tool install --global wix --version 4.0.5
+          }
+          $ver = "${{ needs.prepare.outputs.version }}"
+          $arch = "${{ matrix.arch }}"
+          $binFull = (Resolve-Path "target\${{ matrix.target }}\release\orbitz.exe").Path
+          wix build packaging\windows\orbitz.wxs `
+            -arch ${{ matrix.wix_arch }} `
+            -d "AppVersion=$ver" `
+            -d "BinaryPath=$binFull" `
+            -o "dist\Orbitz_${ver}_windows-${arch}.msi"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
-          path: release/*
+          name: windows-${{ matrix.arch }}
+          path: dist/Orbitz_*
 
-  publish:
-    needs: build
-    runs-on: ubuntu-latest
+  build-linux:
+    needs: prepare
+    name: Linux (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-22.04
+            deb_arch: amd64
+            rpm_arch: x86_64
+            appimage_arch: x86_64
+          - arch: aarch64
+            runner: ubuntu-22.04-arm
+            deb_arch: arm64
+            rpm_arch: aarch64
+            appimage_arch: aarch64
     steps:
       - uses: actions/checkout@v4
 
-      - name: Determine release tag
-        id: tag
+      - name: Install Linux build & packaging dependencies
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "name=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
-          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libasound2-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            rpm \
+            desktop-file-utils \
+            curl \
+            ca-certificates
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-${{ matrix.arch }}
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Package .tar.gz, .deb, .rpm, and .AppImage
+        run: |
+          set -euo pipefail
+          VER="${{ needs.prepare.outputs.version }}"
+          ARCH_NAME="${{ matrix.arch }}"
+          DEB_ARCH="${{ matrix.deb_arch }}"
+          RPM_ARCH="${{ matrix.rpm_arch }}"
+          AI_ARCH="${{ matrix.appimage_arch }}"
+          mkdir -p dist
+
+          # 1. Portable tar.gz
+          STAGE="dist/Orbitz_${VER}_linux-${ARCH_NAME}"
+          mkdir -p "$STAGE"
+          cp target/release/orbitz "$STAGE/orbitz"
+          chmod +x "$STAGE/orbitz"
+          cp README.md LICENSE docs/wayland-setup.md "$STAGE/"
+          tar -C dist -czf "dist/Orbitz_${VER}_linux-${ARCH_NAME}.tar.gz" "Orbitz_${VER}_linux-${ARCH_NAME}"
+          rm -rf "$STAGE"
+
+          # 2. Debian / Ubuntu .deb
+          DEB="dist/deb-root"
+          mkdir -p "$DEB/DEBIAN" \
+                   "$DEB/usr/bin" \
+                   "$DEB/usr/share/applications" \
+                   "$DEB/usr/share/icons/hicolor/512x512/apps"
+          cp target/release/orbitz "$DEB/usr/bin/orbitz"
+          chmod 755 "$DEB/usr/bin/orbitz"
+          cp packaging/linux/orbitz.desktop "$DEB/usr/share/applications/orbitz.desktop"
+          cp assets/orbitz-logo.png "$DEB/usr/share/icons/hicolor/512x512/apps/orbitz.png"
+          cat > "$DEB/DEBIAN/control" <<EOF
+          Package: orbitz
+          Version: ${VER}
+          Section: utils
+          Priority: optional
+          Architecture: ${DEB_ARCH}
+          Maintainer: SusantiYanto <SusantiYanto@users.noreply.github.com>
+          Depends: libc6, libgtk-3-0t64 | libgtk-3-0, libasound2t64 | libasound2
+          Recommends: libayatana-appindicator3-1, xdotool, wtype
+          Description: Ultra-lightweight Pure Rust anime-tactical radial quick-menu
+           Flick to launch apps, websites, folders, and keyboard shortcuts in a single
+           gesture with 7 bespoke anime-tactical themes and zero WebView overhead.
+          EOF
+          dpkg-deb --root-owner-group --build "$DEB" "dist/Orbitz_${VER}_${DEB_ARCH}.deb"
+          rm -rf "$DEB"
+
+          # 3. Fedora / RHEL / openSUSE .rpm
+          RPMTOP="$(pwd)/dist/rpmbuild"
+          mkdir -p "$RPMTOP"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
+          cat > "$RPMTOP/SPECS/orbitz.spec" <<EOF
+          %global debug_package %{nil}
+          Name:           orbitz
+          Version:        ${VER}
+          Release:        1%{?dist}
+          Summary:        Ultra-lightweight Pure Rust anime-tactical radial quick-menu
+          License:        MIT
+          URL:            https://github.com/SusantiYanto/Orbitz
+
+          %description
+          Flick to launch apps, websites, folders, and keyboard shortcuts in a single
+          gesture with 7 bespoke anime-tactical themes, 120+ FPS native vector rendering,
+          and zero WebView overhead.
+
+          %install
+          mkdir -p %{buildroot}/usr/bin
+          mkdir -p %{buildroot}/usr/share/applications
+          mkdir -p %{buildroot}/usr/share/icons/hicolor/512x512/apps
+          install -m 755 $(pwd)/target/release/orbitz %{buildroot}/usr/bin/orbitz
+          install -m 644 $(pwd)/packaging/linux/orbitz.desktop %{buildroot}/usr/share/applications/orbitz.desktop
+          install -m 644 $(pwd)/assets/orbitz-logo.png %{buildroot}/usr/share/icons/hicolor/512x512/apps/orbitz.png
+
+          %files
+          /usr/bin/orbitz
+          /usr/share/applications/orbitz.desktop
+          /usr/share/icons/hicolor/512x512/apps/orbitz.png
+          EOF
+          rpmbuild --define "_topdir $RPMTOP" -bb "$RPMTOP/SPECS/orbitz.spec"
+          cp "$RPMTOP"/RPMS/${RPM_ARCH}/*.rpm "dist/Orbitz_${VER}_${RPM_ARCH}.rpm"
+          rm -rf "$RPMTOP"
+
+          # 4. Universal .AppImage
+          APPDIR="dist/Orbitz.AppDir"
+          mkdir -p "$APPDIR/usr/bin" \
+                   "$APPDIR/usr/share/applications" \
+                   "$APPDIR/usr/share/icons/hicolor/512x512/apps"
+          cp target/release/orbitz "$APPDIR/usr/bin/orbitz"
+          chmod 755 "$APPDIR/usr/bin/orbitz"
+          cp packaging/linux/orbitz.desktop "$APPDIR/orbitz.desktop"
+          cp packaging/linux/orbitz.desktop "$APPDIR/usr/share/applications/orbitz.desktop"
+          cp assets/orbitz-logo.png "$APPDIR/orbitz.png"
+          cp assets/orbitz-logo.png "$APPDIR/.DirIcon"
+          cp assets/orbitz-logo.png "$APPDIR/usr/share/icons/hicolor/512x512/apps/orbitz.png"
+          cat > "$APPDIR/AppRun" <<'EOF'
+          #!/usr/bin/env sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/orbitz" "$@"
+          EOF
+          chmod 755 "$APPDIR/AppRun"
+
+          curl -fsSL -o dist/appimagetool \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${AI_ARCH}.AppImage"
+          chmod +x dist/appimagetool
+          ARCH="${AI_ARCH}" dist/appimagetool --appimage-extract-and-run \
+            "$APPDIR" "dist/Orbitz_${VER}_linux-${AI_ARCH}.AppImage"
+          rm -rf "$APPDIR" dist/appimagetool
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/Orbitz_*
+
+  build-macos:
+    needs: prepare
+    name: macOS (Apple Silicon, Intel & Universal)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-universal
+
+      - name: Build Apple Silicon (arm64) & Intel (x64) release binaries
+        run: |
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+
+      - name: Generate .icns, Bundle Orbitz.app, and Package .dmg images
+        run: |
+          set -euo pipefail
+          VER="${{ needs.prepare.outputs.version }}"
+          mkdir -p dist
+
+          # 1. Generate multi-resolution Orbitz.icns from 512px PNG master logo
+          ICONSET="dist/Orbitz.iconset"
+          mkdir -p "$ICONSET"
+          for sz in 16 32 64 128 256 512; do
+            sips -z "$sz" "$sz" assets/orbitz-logo.png --out "$ICONSET/icon_${sz}x${sz}.png" >/dev/null
+          done
+          cp "$ICONSET/icon_32x32.png"   "$ICONSET/icon_16x16@2x.png"
+          cp "$ICONSET/icon_64x64.png"   "$ICONSET/icon_32x32@2x.png"
+          cp "$ICONSET/icon_256x256.png" "$ICONSET/icon_128x128@2x.png"
+          cp "$ICONSET/icon_512x512.png" "$ICONSET/icon_256x256@2x.png"
+          cp "$ICONSET/icon_512x512.png" "$ICONSET/icon_512x512@2x.png"
+          iconutil -c icns "$ICONSET" -o dist/Orbitz.icns
+          rm -rf "$ICONSET"
+
+          # 2. Combine into Universal (fat) Mach-O binary
+          lipo -create \
+            target/aarch64-apple-darwin/release/orbitz \
+            target/x86_64-apple-darwin/release/orbitz \
+            -output dist/orbitz-universal
+
+          make_app_bundle() {
+            local BIN="$1"
+            local OUT_APP="$2"
+            rm -rf "$OUT_APP"
+            mkdir -p "$OUT_APP/Contents/MacOS" "$OUT_APP/Contents/Resources"
+            cp "$BIN" "$OUT_APP/Contents/MacOS/orbitz"
+            chmod +x "$OUT_APP/Contents/MacOS/orbitz"
+            cp dist/Orbitz.icns "$OUT_APP/Contents/Resources/Orbitz.icns"
+            sed "s/__VERSION__/${VER}/g" packaging/macos/Info.plist > "$OUT_APP/Contents/Info.plist"
+            codesign --force --deep --sign - "$OUT_APP"
+          }
+
+          make_dmg() {
+            local APP_PATH="$1"
+            local DMG_PATH="$2"
+            local STAGE="dist/dmg-stage"
+            rm -rf "$STAGE" "$DMG_PATH"
+            mkdir -p "$STAGE"
+            cp -R "$APP_PATH" "$STAGE/Orbitz.app"
+            ln -s /Applications "$STAGE/Applications"
+            hdiutil create -volname "Orbitz ${VER}" -srcfolder "$STAGE" -ov -format UDZO "$DMG_PATH"
+            rm -rf "$STAGE"
+          }
+
+          # Apple Silicon (arm64)
+          make_app_bundle target/aarch64-apple-darwin/release/orbitz dist/arm64/Orbitz.app
+          make_dmg dist/arm64/Orbitz.app "dist/Orbitz_${VER}_macos-arm64.dmg"
+
+          # Intel (x64)
+          make_app_bundle target/x86_64-apple-darwin/release/orbitz dist/x64/Orbitz.app
+          make_dmg dist/x64/Orbitz.app "dist/Orbitz_${VER}_macos-x64.dmg"
+
+          # Universal (arm64 + x64)
+          make_app_bundle dist/orbitz-universal dist/universal/Orbitz.app
+          make_dmg dist/universal/Orbitz.app "dist/Orbitz_${VER}_macos-universal.dmg"
+
+          rm -rf dist/arm64 dist/x64 dist/universal dist/orbitz-universal dist/Orbitz.icns
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-all
+          path: dist/Orbitz_*
+
+  publish:
+    needs: [prepare, build-windows, build-linux, build-macos]
+    name: Publish GitHub Release
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
 
       - uses: actions/download-artifact@v4
         with:
-          path: release
+          path: release-assets
           merge-multiple: true
 
       - name: Generate SHA256SUMS.txt
-        working-directory: release
+        working-directory: release-assets
         run: |
-          sha256sum orbitz-* > SHA256SUMS.txt
+          sha256sum Orbitz_* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.tag.outputs.name }}
-          name: Orbitz ${{ steps.tag.outputs.name }} — Anime-Tactical Radial Quick-Menu
-          body_path: docs/RELEASE_NOTES.md
-          make_latest: true
-          files: |
-            release/orbitz-*
-            release/SHA256SUMS.txt
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.prepare.outputs.tag }}"
+          TITLE="Orbitz ${TAG} — Windows, Linux & macOS Release"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TITLE" --notes-file docs/RELEASE_NOTES.md --latest
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* --title "$TITLE" --notes-file docs/RELEASE_NOTES.md --latest
+          fi

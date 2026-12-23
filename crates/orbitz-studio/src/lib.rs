@@ -293,6 +293,7 @@ struct StudioApp {
     unsaved: bool,
     window: Option<Rc<Window>>,
     surface: Option<Surface<Rc<Window>, Rc<Window>>>,
+    surface_size: (u32, u32),
     canvas_pm: Option<Pixmap>,
     wheel_pm: Option<Pixmap>,
     logo_pm: Option<Pixmap>,
@@ -325,6 +326,7 @@ impl StudioApp {
             unsaved: false,
             window: None,
             surface: None,
+            surface_size: (0, 0),
             canvas_pm: None,
             wheel_pm: None,
             logo_pm: None,
@@ -877,10 +879,13 @@ impl StudioApp {
         }
 
         if let Some(surface) = self.surface.as_mut() {
-            let _ = surface.resize(
-                NonZeroU32::new(size.width).unwrap(),
-                NonZeroU32::new(size.height).unwrap(),
-            );
+            if self.surface_size != (size.width, size.height) {
+                let _ = surface.resize(
+                    NonZeroU32::new(size.width).unwrap(),
+                    NonZeroU32::new(size.height).unwrap(),
+                );
+                self.surface_size = (size.width, size.height);
+            }
             if let Ok(mut buf) = surface.buffer_mut() {
                 let (src_px, _) = pm.data().as_chunks::<4>();
                 for (dst, px) in buf.iter_mut().zip(src_px.iter()) {

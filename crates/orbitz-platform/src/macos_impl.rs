@@ -62,6 +62,11 @@ unsafe extern "C" {
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGMainDisplayID() -> u32;
+    fn CGGetActiveDisplayList(
+        max_displays: u32,
+        active_displays: *mut u32,
+        display_count: *mut u32,
+    ) -> i32;
     fn CGGetDisplaysWithPoint(
         point: CGPoint,
         max_displays: u32,
@@ -78,6 +83,7 @@ unsafe extern "C" {
     fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
     fn CGEventGetFlags(event: CGEventRef) -> u64;
     fn CGEventGetIntegerValueField(event: CGEventRef, field: u32) -> i64;
+    fn CGEventSetIntegerValueField(event: CGEventRef, field: u32, value: i64);
     fn CGEventCreateKeyboardEvent(
         source: *const c_void,
         virtual_key: u16,
@@ -123,18 +129,24 @@ unsafe extern "C" {
 
 // CoreGraphics event type constants
 const CG_EVENT_LEFT_MOUSE_DOWN: u32 = 1;
+const CG_EVENT_RIGHT_MOUSE_DOWN: u32 = 3;
 const CG_EVENT_MOUSE_MOVED: u32 = 5;
+const CG_EVENT_LEFT_MOUSE_DRAGGED: u32 = 6;
+const CG_EVENT_RIGHT_MOUSE_DRAGGED: u32 = 7;
 const CG_EVENT_KEY_DOWN: u32 = 10;
 const CG_EVENT_KEY_UP: u32 = 11;
 const CG_EVENT_FLAGS_CHANGED: u32 = 12;
 const CG_EVENT_OTHER_MOUSE_DOWN: u32 = 25;
 const CG_EVENT_OTHER_MOUSE_UP: u32 = 26;
+const CG_EVENT_OTHER_MOUSE_DRAGGED: u32 = 27;
 const CG_EVENT_TAP_DISABLED_BY_TIMEOUT: u32 = 0xFFFF_FFFE;
 const CG_EVENT_TAP_DISABLED_BY_USER_INPUT: u32 = 0xFFFF_FFFF;
 
 // CoreGraphics event fields & modifier flags
 const CG_MOUSE_EVENT_BUTTON_NUMBER: u32 = 3;
 const CG_KEYBOARD_EVENT_KEYCODE: u32 = 9;
+const CG_EVENT_SOURCE_USER_DATA: u32 = 42;
+const ORBITZ_SYNTHETIC_EVENT_TAG: i64 = 0x4F52_425A; // "ORBZ"
 const CG_FLAG_SHIFT: u64 = 0x0002_0000;
 const CG_FLAG_CTRL: u64 = 0x0004_0000;
 const CG_FLAG_ALT: u64 = 0x0008_0000;
@@ -159,7 +171,6 @@ struct TapContext {
     tx: Sender<PlatformInputEvent>,
     cfg: Arc<Mutex<HookConfig>>,
     wheel_active: Arc<AtomicBool>,
-    swallow_clicks: Arc<AtomicBool>,
     tap_port: Mutex<usize>,
     active_trigger: Mutex<Option<ActiveTrigger>>,
 }
@@ -196,7 +207,6 @@ impl MacosRuntime {
             tx,
             cfg: Arc::clone(&shared_cfg),
             wheel_active: Arc::clone(&wheel_active),
-            swallow_clicks: Arc::clone(&swallow_clicks),
             tap_port: Mutex::new(0),
             active_trigger: Mutex::new(None),
         });
@@ -313,16 +323,24 @@ fn cg_point_to_physical_px(pt: CGPoint) -> Point2D {
     Point2D::new((pt.x * scale) as f32, (pt.y * scale) as f32)
 }
 
-fn query_cursor_position() -> Point2D {
+fn query_cursor_and_monitor() -> (Point2D, MonitorRect) {
     unsafe {
         let ev = CGEventCreate(ptr::null());
         if ev.is_null() {
-            return Point2D::new(720.0, 450.0);
+            return (Point2D::new(720.0, 450.0), query_display_rect(CGMainDisplayID()));
         }
         let pt = CGEventGetLocation(ev);
         CFRelease(ev);
-        cg_point_to_physical_px(pt)
+        let display_id = query_display_id_at_point_pts(pt.x, pt.y);
+        let scale = query_display_scale(display_id);
+        let cursor = Point2D::new((pt.x * scale) as f32, (pt.y * scale) as f32);
+        let monitor = query_display_rect(display_id);
+        (cursor, monitor)
     }
+}
+
+fn query_cursor_position() -> Point2D {
+    query_cursor_and_monitor().0
 }
 
 fn query_display_rect(display_id: u32) -> MonitorRect {
@@ -341,11 +359,24 @@ fn query_display_rect(display_id: u32) -> MonitorRect {
 }
 
 fn query_monitor_at_point(pt_px: Point2D) -> MonitorRect {
-    let main_id = unsafe { CGMainDisplayID() };
-    let main_scale = query_display_scale(main_id);
-    let display_id =
-        query_display_id_at_point_pts(pt_px.x as f64 / main_scale, pt_px.y as f64 / main_scale);
-    query_display_rect(display_id)
+    let mut displays = [0u32; 16];
+    let mut count: u32 = 0;
+    let err = unsafe { CGGetActiveDisplayList(16, displays.as_mut_ptr(), &mut count) };
+    if err == 0 {
+        let px = pt_px.x.round() as i32;
+        let py = pt_px.y.round() as i32;
+        for &display_id in displays.iter().take(count as usize) {
+            let rect = query_display_rect(display_id);
+            if px >= rect.x
+                && px < rect.x + rect.width
+                && py >= rect.y
+                && py < rect.y + rect.height
+            {
+                return rect;
+            }
+        }
+    }
+    query_cursor_and_monitor().1
 }
 
 /// Maps macOS virtual keycodes (`HIToolbox/Events.h`) to Orbitz key tokens.
@@ -493,12 +524,14 @@ fn send_cg_hotkey_chord(keys: &[String]) {
         let down = CGEventCreateKeyboardEvent(ptr::null(), kc, true);
         if !down.is_null() {
             CGEventSetFlags(down, flags);
+            CGEventSetIntegerValueField(down, CG_EVENT_SOURCE_USER_DATA, ORBITZ_SYNTHETIC_EVENT_TAG);
             CGEventPost(CG_HID_EVENT_TAP, down);
             CFRelease(down);
         }
         let up = CGEventCreateKeyboardEvent(ptr::null(), kc, false);
         if !up.is_null() {
             CGEventSetFlags(up, flags);
+            CGEventSetIntegerValueField(up, CG_EVENT_SOURCE_USER_DATA, ORBITZ_SYNTHETIC_EVENT_TAG);
             CGEventPost(CG_HID_EVENT_TAP, up);
             CFRelease(up);
         }
@@ -534,12 +567,16 @@ fn match_mac_chord(spec: &TriggerSpec, flags: u64, token: &str) -> bool {
 fn run_event_tap_thread(ctx_addr: usize) {
     let ctx_ptr = ctx_addr as *mut TapContext;
     let mask: u64 = (1u64 << CG_EVENT_LEFT_MOUSE_DOWN)
+        | (1u64 << CG_EVENT_RIGHT_MOUSE_DOWN)
         | (1u64 << CG_EVENT_MOUSE_MOVED)
+        | (1u64 << CG_EVENT_LEFT_MOUSE_DRAGGED)
+        | (1u64 << CG_EVENT_RIGHT_MOUSE_DRAGGED)
         | (1u64 << CG_EVENT_KEY_DOWN)
         | (1u64 << CG_EVENT_KEY_UP)
         | (1u64 << CG_EVENT_FLAGS_CHANGED)
         | (1u64 << CG_EVENT_OTHER_MOUSE_DOWN)
-        | (1u64 << CG_EVENT_OTHER_MOUSE_UP);
+        | (1u64 << CG_EVENT_OTHER_MOUSE_UP)
+        | (1u64 << CG_EVENT_OTHER_MOUSE_DRAGGED);
 
     unsafe {
         let tap = CGEventTapCreate(
@@ -593,8 +630,18 @@ unsafe extern "C" fn event_tap_callback(
         return event;
     }
 
+    // Ignore synthetic hotkey events injected by Orbitz itself!
+    if unsafe { CGEventGetIntegerValueField(event, CG_EVENT_SOURCE_USER_DATA) }
+        == ORBITZ_SYNTHETIC_EVENT_TAG
+    {
+        return event;
+    }
+
     match event_type {
-        CG_EVENT_MOUSE_MOVED => {
+        CG_EVENT_MOUSE_MOVED
+        | CG_EVENT_LEFT_MOUSE_DRAGGED
+        | CG_EVENT_RIGHT_MOUSE_DRAGGED
+        | CG_EVENT_OTHER_MOUSE_DRAGGED => {
             if ctx.wheel_active.load(Ordering::Relaxed) {
                 let loc = unsafe { CGEventGetLocation(event) };
                 let _ = ctx.tx.send(PlatformInputEvent::PointerMoved {
@@ -608,9 +655,16 @@ unsafe extern "C" fn event_tap_callback(
                 let _ = ctx.tx.send(PlatformInputEvent::LeftClicked {
                     cursor: cg_point_to_physical_px(loc),
                 });
-                if ctx.swallow_clicks.load(Ordering::Relaxed) {
-                    return ptr::null_mut();
+                return ptr::null_mut();
+            }
+        }
+        CG_EVENT_RIGHT_MOUSE_DOWN => {
+            if ctx.wheel_active.load(Ordering::Relaxed) {
+                if let Ok(mut active) = ctx.active_trigger.lock() {
+                    *active = None;
                 }
+                let _ = ctx.tx.send(PlatformInputEvent::CancelPressed);
+                return ptr::null_mut();
             }
         }
         CG_EVENT_OTHER_MOUSE_DOWN => {
@@ -629,17 +683,19 @@ unsafe extern "C" fn event_tap_callback(
                 None
             };
             drop(hook_cfg);
-            if let Some(which) = matched
-                && let Ok(mut active) = ctx.active_trigger.lock()
-                && active.is_none()
-            {
-                *active = Some(which);
-                let loc = unsafe { CGEventGetLocation(event) };
-                let cursor = cg_point_to_physical_px(loc);
-                let monitor = query_display_rect(query_display_id_at_point_pts(loc.x, loc.y));
-                let _ = ctx
-                    .tx
-                    .send(PlatformInputEvent::WheelTriggerPressed { cursor, monitor });
+            if let Some(which) = matched {
+                if let Ok(mut active) = ctx.active_trigger.lock()
+                    && active.is_none()
+                {
+                    *active = Some(which);
+                    ctx.wheel_active.store(true, Ordering::Relaxed);
+                    let loc = unsafe { CGEventGetLocation(event) };
+                    let cursor = cg_point_to_physical_px(loc);
+                    let monitor = query_display_rect(query_display_id_at_point_pts(loc.x, loc.y));
+                    let _ = ctx
+                        .tx
+                        .send(PlatformInputEvent::WheelTriggerPressed { cursor, monitor });
+                }
                 return ptr::null_mut();
             }
         }
@@ -674,6 +730,21 @@ unsafe extern "C" fn event_tap_callback(
                     let _ = ctx.tx.send(PlatformInputEvent::CancelPressed);
                     return ptr::null_mut();
                 }
+                // Swallow key-repeat while the keyboard trigger is already held!
+                if let Ok(active) = ctx.active_trigger.lock()
+                    && let Some(which) = *active
+                    && let Ok(hook_cfg) = ctx.cfg.lock()
+                {
+                    let spec = match which {
+                        ActiveTrigger::Primary => &hook_cfg.primary_trigger,
+                        ActiveTrigger::Fallback => &hook_cfg.fallback_trigger,
+                    };
+                    if let TriggerSpec::KeyChord { key, .. } = spec
+                        && key.eq_ignore_ascii_case(token)
+                    {
+                        return ptr::null_mut();
+                    }
+                }
                 if let Ok(hook_cfg) = ctx.cfg.lock()
                     && !hook_cfg.paused
                 {
@@ -690,8 +761,8 @@ unsafe extern "C" fn event_tap_callback(
                         && active.is_none()
                     {
                         *active = Some(which);
-                        let cursor = query_cursor_position();
-                        let monitor = query_monitor_at_point(cursor);
+                        ctx.wheel_active.store(true, Ordering::Relaxed);
+                        let (cursor, monitor) = query_cursor_and_monitor();
                         let _ = ctx
                             .tx
                             .send(PlatformInputEvent::WheelTriggerPressed { cursor, monitor });
@@ -702,6 +773,7 @@ unsafe extern "C" fn event_tap_callback(
         }
         CG_EVENT_KEY_UP | CG_EVENT_FLAGS_CHANGED => {
             let kc = unsafe { CGEventGetIntegerValueField(event, CG_KEYBOARD_EVENT_KEYCODE) } as u16;
+            let flags = unsafe { CGEventGetFlags(event) };
             if let Ok(mut active) = ctx.active_trigger.lock()
                 && let Some(which) = *active
                 && let Ok(hook_cfg) = ctx.cfg.lock()
@@ -710,14 +782,28 @@ unsafe extern "C" fn event_tap_callback(
                     ActiveTrigger::Primary => &hook_cfg.primary_trigger,
                     ActiveTrigger::Fallback => &hook_cfg.fallback_trigger,
                 };
-                let release = match spec {
-                    TriggerSpec::KeyChord { key, .. } => {
-                        event_type == CG_EVENT_FLAGS_CHANGED
-                            || mac_keycode_to_token(kc)
+                let (release, swallow_key_up) = match spec {
+                    TriggerSpec::KeyChord {
+                        ctrl,
+                        alt,
+                        shift,
+                        meta,
+                        key,
+                    } => {
+                        if event_type == CG_EVENT_FLAGS_CHANGED {
+                            let mod_lifted = (*ctrl && (flags & CG_FLAG_CTRL) == 0)
+                                || (*alt && (flags & CG_FLAG_ALT) == 0)
+                                || (*shift && (flags & CG_FLAG_SHIFT) == 0)
+                                || (*meta && (flags & CG_FLAG_CMD) == 0);
+                            (mod_lifted, false)
+                        } else {
+                            let key_lifted = mac_keycode_to_token(kc)
                                 .map(|t| t.eq_ignore_ascii_case(key))
-                                .unwrap_or(false)
+                                .unwrap_or(false);
+                            (key_lifted, key_lifted)
+                        }
                     }
-                    _ => false,
+                    _ => (false, false),
                 };
                 if release {
                     *active = None;
@@ -725,6 +811,9 @@ unsafe extern "C" fn event_tap_callback(
                     let _ = ctx
                         .tx
                         .send(PlatformInputEvent::WheelTriggerReleased { cursor });
+                    if swallow_key_up {
+                        return ptr::null_mut();
+                    }
                 }
             }
         }
@@ -784,8 +873,11 @@ impl MacosPanelOverlay {
 
 impl OverlaySurface for MacosPanelOverlay {
     fn show_pixmap(&mut self, screen_x: i32, screen_y: i32, pixmap: &Pixmap) {
-        let mon = query_monitor_at_point(Point2D::new(screen_x as f32, screen_y as f32));
-        let scale = mon.scale_factor().max(1.0) as f64;
+        // Recover the exact active-display DPI scale directly from the rendered wheel pixmap
+        // so mixed-DPI multi-monitor setups (e.g., 2x Retina + 1x external) map 1:1 with zero drift!
+        let scale = (pixmap.width() as f64
+            / orbitz_core::fsm::WHEEL_SURFACE_LOGICAL_SIZE as f64)
+            .clamp(1.0, 3.0);
         let primary_bounds_pts = unsafe { CGDisplayBounds(CGMainDisplayID()) };
         let primary_h_pts = primary_bounds_pts.size.height;
 
@@ -833,6 +925,7 @@ impl OverlaySurface for MacosPanelOverlay {
                 if let Some(view) = self.window.contentView()
                     && let Some(layer) = view.layer()
                 {
+                    let _: () = msg_send![&*layer, setContentsScale: scale];
                     let _: () = msg_send![&*layer, setContents: cg_img as *const AnyObject];
                 }
                 CGImageRelease(cg_img);
@@ -877,4 +970,40 @@ impl PopupSurface for NoopPopupSurface {
     fn poll_event(&mut self) -> Option<PopupWindowEvent> {
         None
     }
+}
+
+pub(crate) fn sync_start_at_login(enabled: bool) -> Result<(), String> {
+    let home = std::env::var("HOME").map_err(|_| "HOME environment variable not set".to_string())?;
+    let agents_dir = std::path::PathBuf::from(home).join("Library/LaunchAgents");
+    let plist_path = agents_dir.join("dev.orbitz.app.plist");
+    if enabled {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&agents_dir).map_err(|e| e.to_string())?;
+        let escaped = exe
+            .to_string_lossy()
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        let plist = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>dev.orbitz.app</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>{escaped}</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+</dict>
+</plist>
+"#
+        );
+        std::fs::write(&plist_path, plist).map_err(|e| e.to_string())?;
+    } else if plist_path.exists() {
+        let _ = std::fs::remove_file(&plist_path);
+    }
+    Ok(())
 }

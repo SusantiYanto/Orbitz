@@ -240,12 +240,11 @@ impl ActionConfig {
         }
     }
 
-    /// Updates the target string in-place while preserving the action variant.
+    /// Updates the target string in-place while preserving the action variant and existing args.
     pub fn set_target_string(&mut self, value: String) {
         match self {
-            Self::LaunchApp { command, args } => {
+            Self::LaunchApp { command, .. } => {
                 *command = value;
-                args.clear();
             }
             Self::OpenUrl { url } => *url = value,
             Self::OpenFolder { path } => *path = value,
@@ -258,6 +257,28 @@ impl ActionConfig {
             }
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn find_linux_executable(candidates: &[&str], fallback: &str) -> String {
+    let path_var = std::env::var_os("PATH").unwrap_or_default();
+    for &cand in candidates {
+        if cand.is_empty() {
+            continue;
+        }
+        if cand.contains('/') {
+            if Path::new(cand).is_file() {
+                return cand.to_string();
+            }
+            continue;
+        }
+        for dir in std::env::split_paths(&path_var) {
+            if dir.join(cand).is_file() {
+                return cand.to_string();
+            }
+        }
+    }
+    fallback.to_string()
 }
 
 /// Default 8-slice ergonomic clock-face layout (symmetrical functional grouping):
@@ -297,19 +318,80 @@ pub fn default_slices() -> Vec<SliceConfig> {
                 vec!["Ctrl".to_string(), "Cmd".to_string(), "Space".to_string()],
             )
         } else {
+            #[cfg(target_os = "linux")]
+            let (term, settings, monitor, editor) = {
+                let env_term = std::env::var("TERMINAL").unwrap_or_default();
+                let term_cands = [
+                    env_term.as_str(),
+                    "xdg-terminal-exec",
+                    "ghostty",
+                    "kitty",
+                    "alacritty",
+                    "wezterm",
+                    "foot",
+                    "konsole",
+                    "kgx",
+                    "gnome-terminal",
+                    "xfce4-terminal",
+                    "x-terminal-emulator",
+                    "xterm",
+                ];
+                let term = find_linux_executable(&term_cands, "xterm");
+                let settings = find_linux_executable(
+                    &[
+                        "systemsettings",
+                        "gnome-control-center",
+                        "xfce4-settings-manager",
+                        "cinnamon-settings",
+                        "cosmic-settings",
+                    ],
+                    "gnome-control-center",
+                );
+                let monitor = find_linux_executable(
+                    &[
+                        "plasma-systemmonitor",
+                        "gnome-system-monitor",
+                        "xfce4-taskmanager",
+                        "missioncenter",
+                        "ksysguard",
+                    ],
+                    "gnome-system-monitor",
+                );
+                let editor = find_linux_executable(
+                    &[
+                        "gnome-text-editor",
+                        "kate",
+                        "kwrite",
+                        "mousepad",
+                        "xed",
+                        "pluma",
+                        "gedit",
+                        "featherpad",
+                    ],
+                    "gnome-text-editor",
+                );
+                (term, settings, monitor, editor)
+            };
+            #[cfg(not(target_os = "linux"))]
+            let (term, settings, monitor, editor) = (
+                "xterm".to_string(),
+                "gnome-control-center".to_string(),
+                "gnome-system-monitor".to_string(),
+                "gnome-text-editor".to_string(),
+            );
             (
-                "x-terminal-emulator".to_string(),
+                term,
                 ActionConfig::LaunchApp {
-                    command: "gnome-control-center".to_string(),
+                    command: settings,
                     args: vec![],
                 },
                 ActionConfig::OpenFolder {
-                    path: ".".to_string(),
+                    path: "~".to_string(),
                 },
-                "gnome-system-monitor".to_string(),
-                "gedit".to_string(),
+                monitor,
+                editor,
                 vec!["Win".to_string(), "Shift".to_string(), "S".to_string()],
-                vec!["Ctrl".to_string(), "Shift".to_string(), "E".to_string()],
+                vec!["Ctrl".to_string(), ".".to_string()],
             )
         };
 

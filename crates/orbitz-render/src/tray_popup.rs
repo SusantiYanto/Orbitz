@@ -3,7 +3,10 @@ use crate::icons::draw_icon;
 use crate::logo::render_app_logo_pixmap;
 use crate::make_paint;
 use orbitz_core::{ColorRgba, OrbitzConfig, ThemeId, ThemeSpec};
+use std::sync::{Mutex, OnceLock};
 use tiny_skia::{Color, FillRule, Path, PathBuilder, Pixmap, Stroke, Transform};
+
+static POPUP_LOGO_CACHE: OnceLock<Mutex<Option<(u32, Pixmap)>>> = OnceLock::new();
 
 /// Logical surface dimensions of the floating taskbar popup (includes 10px shadow margin around the 256x320 card).
 pub const TRAY_POPUP_MARGIN: f32 = 10.0;
@@ -145,15 +148,23 @@ pub fn render_tray_popup_into(
         pm.stroke_path(&card, &make_paint(border_col), &st, Transform::identity(), None);
     }
 
-    // 3. Header: Orbitz Logo + Name + Active/Paused live status pill
+    // 3. Header: Orbitz Logo (cached by pixel size) + Name + Active/Paused live status pill
     let logo_px = (28.0 * s).round().max(16.0) as u32;
-    let logo = render_app_logo_pixmap(logo_px);
-    blit_over(
-        pm,
-        &logo,
-        ((ox + 14.0) * s).round() as i32,
-        ((oy + 14.0) * s).round() as i32,
-    );
+    let logo_lock = POPUP_LOGO_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = logo_lock.lock() {
+        let needs_new = guard.as_ref().map(|(sz, _)| *sz != logo_px).unwrap_or(true);
+        if needs_new {
+            *guard = Some((logo_px, render_app_logo_pixmap(logo_px)));
+        }
+        if let Some((_, logo)) = guard.as_ref() {
+            blit_over(
+                pm,
+                logo,
+                ((ox + 14.0) * s).round() as i32,
+                ((oy + 14.0) * s).round() as i32,
+            );
+        }
+    }
 
     draw_text_styled(
         pm,

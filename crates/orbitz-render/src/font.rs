@@ -78,6 +78,22 @@ fn load_first_font(candidates: &[&str]) -> Option<fontdue::Font> {
     None
 }
 
+#[cfg(target_os = "linux")]
+fn load_fontconfig_match(pattern: &str) -> Option<fontdue::Font> {
+    let out = std::process::Command::new("fc-match")
+        .args(["-f", "%{file}", pattern])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let path_str = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if path_str.is_empty() {
+        return None;
+    }
+    load_first_font(&[path_str.as_str()])
+}
+
 fn load_display_font() -> &'static Option<fontdue::Font> {
     FONT_DISPLAY.get_or_init(|| {
         #[cfg(target_os = "windows")]
@@ -95,11 +111,23 @@ fn load_display_font() -> &'static Option<fontdue::Font> {
         #[cfg(target_os = "linux")]
         let candidates = &[
             "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+            "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+            "/usr/share/fonts/google-noto/NotoSans-Bold.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
             "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
             "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/liberation-sans/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
         ][..];
-        load_first_font(candidates)
+        #[cfg(target_os = "linux")]
+        {
+            load_first_font(candidates).or_else(|| load_fontconfig_match("sans-serif:bold"))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            load_first_font(candidates)
+        }
     })
 }
 
@@ -119,9 +147,22 @@ fn load_ui_bold_font() -> &'static Option<fontdue::Font> {
         #[cfg(target_os = "linux")]
         let candidates = &[
             "/usr/share/fonts/truetype/noto/NotoSans-SemiBold.ttf",
+            "/usr/share/fonts/noto/NotoSans-SemiBold.ttf",
+            "/usr/share/fonts/google-noto/NotoSans-SemiBold.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/liberation-sans/LiberationSans-Bold.ttf",
         ][..];
-        load_first_font(candidates)
+        #[cfg(target_os = "linux")]
+        {
+            load_first_font(candidates).or_else(|| load_fontconfig_match("sans-serif:weight=semibold"))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            load_first_font(candidates)
+        }
     })
 }
 
@@ -137,10 +178,23 @@ fn load_ui_regular_font() -> &'static Option<fontdue::Font> {
         #[cfg(target_os = "linux")]
         let candidates = &[
             "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
             "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
         ][..];
-        load_first_font(candidates)
+        #[cfg(target_os = "linux")]
+        {
+            load_first_font(candidates).or_else(|| load_fontconfig_match("sans-serif"))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            load_first_font(candidates)
+        }
     })
 }
 
@@ -161,9 +215,20 @@ fn load_mono_font() -> &'static Option<fontdue::Font> {
         let candidates = &[
             "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
             "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf",
+            "/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono-Bold.ttf",
             "/usr/share/fonts/liberation/LiberationMono-Bold.ttf",
+            "/usr/share/fonts/liberation-mono/LiberationMono-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf",
+            "/usr/share/fonts/noto/NotoSansMono-Bold.ttf",
         ][..];
-        load_first_font(candidates)
+        #[cfg(target_os = "linux")]
+        {
+            load_first_font(candidates).or_else(|| load_fontconfig_match("monospace:bold"))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            load_first_font(candidates)
+        }
     })
 }
 
@@ -183,9 +248,20 @@ fn load_kinetic_font() -> &'static Option<fontdue::Font> {
         #[cfg(target_os = "linux")]
         let candidates = &[
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-BoldOblique.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans-BoldOblique.ttf",
+            "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-BoldOblique.ttf",
+            "/usr/share/fonts/noto/NotoSans-BoldItalic.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-BoldItalic.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         ][..];
-        load_first_font(candidates)
+        #[cfg(target_os = "linux")]
+        {
+            load_first_font(candidates).or_else(|| load_fontconfig_match("sans-serif:bold:italic"))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            load_first_font(candidates)
+        }
     })
 }
 
@@ -277,7 +353,7 @@ pub fn draw_text_styled(
     let lut = coverage_lut();
 
     let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
-    if guard.len() > 512 {
+    if guard.len() > 1024 {
         guard.clear();
     }
 

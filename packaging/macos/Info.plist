@@ -7,18 +7,24 @@
     <key>CFBundleDisplayName</key>
     <string>Orbitz</string>
     <key>CFBundleIdentifier</key>
-    <string>dev.orbitz.app</string>
+    <string>com.susantiyanto.orbitz</string>
     <key>CFBundleVersion</key>
-    <string>0.1.0</string>
+    <string>__VERSION__</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.1.0</string>
+    <string>__VERSION__</string>
     <key>CFBundleExecutable</key>
     <string>orbitz</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
+    <key>CFBundleIconFile</key>
+    <string>Orbitz.icns</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>13.0</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSHumanReadableCopyright</key>
+    <string>Copyright © 2026 SusantiYanto. MIT License.</string>
 </dict>
 </plist>

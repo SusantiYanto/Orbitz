@@ -1,0 +1,44 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="Orbitz"
+    Manufacturer="SusantiYanto"
+    Version="$(var.AppVersion)"
+    UpgradeCode="7E3B19D4-5A2F-4C81-8E6A-9D40F2C1B873"
+    Scope="perUser">
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Orbitz is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Icon Id="OrbitzIcon.ico" SourceFile="assets\orbitz.ico" />
+    <Property Id="ARPPRODUCTICON" Value="OrbitzIcon.ico" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="Orbitz" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="Orbitz" />
+    </StandardDirectory>
+
+    <ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">
+      <Component Id="MainExecutable" Guid="A4C821E0-3D51-4B99-91F2-6E3A8C1D4B20">
+        <File Id="OrbitzExe" Source="$(var.BinaryPath)" Name="orbitz.exe" />
+        <File Id="ReadmeMd" Source="README.md" />
+        <File Id="LicenseFile" Source="LICENSE" />
+        <RemoveFolder Id="CleanInstallFolder" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\SusantiYanto\Orbitz" Name="Installed" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Component Id="StartMenuShortcuts" Directory="ApplicationProgramsFolder" Guid="C8194E72-6B0A-4D31-85E4-3F9A1C2D7E54">
+      <Shortcut Id="OrbitzStartShortcut" Name="Orbitz" Description="Anime-Tactical Radial Quick-Menu" Target="[INSTALLFOLDER]orbitz.exe" WorkingDirectory="INSTALLFOLDER" Icon="OrbitzIcon.ico" />
+      <Shortcut Id="OrbitzStudioShortcut" Name="Orbitz Studio" Description="Open Orbitz Studio Configurator" Target="[INSTALLFOLDER]orbitz.exe" Arguments="studio" WorkingDirectory="INSTALLFOLDER" Icon="OrbitzIcon.ico" />
+      <RemoveFolder Id="CleanProgramMenu" On="uninstall" />
+      <RegistryValue Root="HKCU" Key="Software\SusantiYanto\Orbitz" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <Feature Id="MainFeature" Title="Orbitz" Level="1">
+      <ComponentGroupRef Id="ProductComponents" />
+      <ComponentRef Id="StartMenuShortcuts" />
+    </Feature>
+  </Package>
+</Wix>
