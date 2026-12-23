@@ -18,4 +18,4 @@ log.workspace = true
 rfd.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rfd = { version = "0.15", default-features = false, features = ["xdg-portal"] }
+rfd = { version = "0.15", default-features = false, features = ["gtk3"] }
