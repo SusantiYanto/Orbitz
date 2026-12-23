@@ -1,0 +1,12 @@
+# Build outputs
+/target/
+/release/
+/previews/
+
+# Temporary / OS files
+*.tmp
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini
+bench.txt

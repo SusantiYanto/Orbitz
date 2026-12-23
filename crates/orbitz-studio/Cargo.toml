@@ -1,0 +1,21 @@
+[package]
+name = "orbitz-studio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+orbitz-core.workspace = true
+orbitz-render.workspace = true
+orbitz-audio.workspace = true
+winit.workspace = true
+softbuffer.workspace = true
+tiny-skia.workspace = true
+open.workspace = true
+log.workspace = true
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+rfd.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal"] }

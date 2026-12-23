@@ -1,0 +1,632 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Orbitz v0.1.0 — Anime-Tactical Radial Quick-Menu</title>
+  <meta name="description" content="Flick to launch anything in a single gesture. Ultra-lightweight Pure Rust anime-tactical radial quick-menu for apps, websites, folders & shortcuts (0.60 MB idle RAM, 1.76 MB binary, 7 bespoke themes) for Windows, macOS & Linux." />
+  <link rel="icon" type="image/png" href="images/icon.png" />
+  <style>
+    :root {
+      --bg: #090b0f;
+      --surface: #10131a;
+      --surface-2: #161b26;
+      --fg: #f4f5f9;
+      --fg-2: #98a2b6;
+      --fg-3: #636d80;
+      --line: rgba(255, 255, 255, 0.08);
+      --line-strong: rgba(255, 255, 255, 0.16);
+      --accent: #ff4e26;
+      --shadow: 0 18px 48px -12px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+      --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      background:
+        radial-gradient(rgba(255, 255, 255, 0.045) 1px, transparent 1px),
+        var(--bg);
+      background-size: 24px 24px;
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap {
+      max-width: 1040px;
+      margin: 0 auto;
+      padding: 36px 24px 80px;
+      display: flex;
+      flex-direction: column;
+      gap: 56px;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      text-decoration: none;
+      color: inherit;
+    }
+    .brand img {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      border: 1px solid var(--line-strong);
+      background: var(--surface);
+      padding: 3px;
+    }
+    .brand-name {
+      font-size: 19px;
+      font-weight: 700;
+      letter-spacing: -0.025em;
+    }
+    .ver {
+      padding: 2px 9px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      border: 1px solid var(--line);
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--fg-2);
+    }
+    nav {
+      display: flex;
+      gap: 20px;
+      font-size: 13.5px;
+      flex-wrap: wrap;
+    }
+    nav a {
+      color: var(--fg-2);
+      text-decoration: none;
+      font-weight: 500;
+      transition: color 120ms ease;
+    }
+    nav a:hover { color: var(--fg); }
+
+    .hero {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 18px;
+      padding-top: 6px;
+    }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--line-strong);
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--fg-2);
+    }
+    .eyebrow-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--accent);
+      transition: background 180ms ease;
+    }
+    h1 {
+      font-size: clamp(32px, 5.2vw, 50px);
+      font-weight: 750;
+      letter-spacing: -0.035em;
+      line-height: 1.1;
+      max-width: 760px;
+    }
+    .lead {
+      font-size: 16.5px;
+      color: var(--fg-2);
+      max-width: 640px;
+    }
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 10px;
+      margin-top: 6px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 12px 22px;
+      border-radius: 10px;
+      font-size: 14px;
+      font-weight: 600;
+      text-decoration: none;
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: transform 100ms ease, opacity 120ms ease, background 120ms ease, border-color 120ms ease;
+    }
+    .btn:active { transform: scale(0.98); }
+    .btn-primary {
+      background: var(--fg);
+      color: var(--bg);
+    }
+    .btn-primary:hover { opacity: 0.92; }
+    .btn-secondary {
+      background: var(--surface);
+      color: var(--fg);
+      border-color: var(--line-strong);
+    }
+    .btn-secondary:hover { background: var(--surface-2); }
+    .detected {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--fg-3);
+    }
+
+    .section-kicker {
+      font-size: 11.5px;
+      font-family: var(--mono);
+      text-transform: uppercase;
+      letter-spacing: 0.1em;
+      color: var(--accent);
+      margin-bottom: 6px;
+      transition: color 180ms ease;
+    }
+    .section-head {
+      font-size: clamp(21px, 3vw, 27px);
+      font-weight: 700;
+      letter-spacing: -0.025em;
+      margin-bottom: 18px;
+    }
+
+    /* Interactive 7-Theme Live Preview Deck */
+    .theme-deck {
+      display: grid;
+      grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+      gap: 20px;
+      padding: 24px;
+      border-radius: 18px;
+      background: var(--surface);
+      border: 1px solid var(--line-strong);
+      box-shadow: var(--shadow);
+      align-items: center;
+    }
+    @media (max-width: 820px) {
+      .theme-deck { grid-template-columns: 1fr; }
+    }
+    .wheel-stage {
+      background: #090c12;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 18px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 360px;
+    }
+    .wheel-stage img {
+      width: 100%;
+      max-width: 390px;
+      height: auto;
+      display: block;
+      transition: transform 160ms ease, opacity 140ms ease;
+    }
+    .theme-controls {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .theme-active-title {
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .theme-active-sub {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--accent);
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+    .theme-active-desc {
+      font-size: 14px;
+      color: var(--fg-2);
+    }
+    .theme-pills {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      margin-top: 4px;
+    }
+    .theme-pill {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--bg);
+      border: 1px solid var(--line);
+      color: var(--fg-2);
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+    }
+    .theme-pill:hover {
+      background: var(--surface-2);
+      color: var(--fg);
+    }
+    .theme-pill.active {
+      border-color: var(--accent);
+      color: var(--fg);
+      background: var(--surface-2);
+    }
+    .swatches {
+      display: inline-flex;
+      gap: 4px;
+    }
+    .sw {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.25);
+    }
+
+    .showcase-img {
+      width: 100%;
+      border-radius: 16px;
+      border: 1px solid var(--line-strong);
+      box-shadow: var(--shadow);
+      display: block;
+    }
+
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+    }
+    .stat {
+      padding: 18px;
+      border-radius: 12px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+    }
+    .stat-val {
+      font-family: var(--mono);
+      font-size: 21px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .stat-lbl {
+      font-size: 12.5px;
+      color: var(--fg-2);
+      margin-top: 3px;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+    }
+    .card {
+      padding: 20px;
+      border-radius: 14px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .card-tag {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--fg-3);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+    .card h3 {
+      font-size: 15.5px;
+      font-weight: 650;
+      letter-spacing: -0.015em;
+    }
+    .card p {
+      font-size: 13px;
+      color: var(--fg-2);
+      flex: 1;
+    }
+    .card a {
+      margin-top: 8px;
+      display: inline-flex;
+      justify-content: center;
+      padding: 9px 12px;
+      border-radius: 9px;
+      background: var(--surface-2);
+      border: 1px solid var(--line-strong);
+      color: var(--fg);
+      text-decoration: none;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+    }
+    .card a:hover {
+      background: var(--fg);
+      color: var(--bg);
+      border-color: var(--fg);
+    }
+
+    footer {
+      padding-top: 24px;
+      border-top: 1px solid var(--line);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      font-size: 12.5px;
+      color: var(--fg-3);
+    }
+    footer a { color: var(--fg-2); text-decoration: none; }
+    footer a:hover { color: var(--fg); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <a class="brand" href="https://github.com/SusantiYanto/Orbitz">
+        <img src="images/icon.png" alt="Orbitz logo" />
+        <span class="brand-name">Orbitz</span>
+        <span class="ver">v0.1.0</span>
+      </a>
+      <nav>
+        <a href="#themes">7 Themes</a>
+        <a href="#studio">Studio &amp; Tray</a>
+        <a href="#performance">Performance</a>
+        <a href="#downloads">Downloads</a>
+        <a href="https://github.com/SusantiYanto/Orbitz">GitHub</a>
+      </nav>
+    </header>
+
+    <section class="hero">
+      <div class="eyebrow">
+        <span class="eyebrow-dot"></span>
+        Pure Rust · Zero WebView · 0.60 MB Idle RAM · MIT Open Source
+      </div>
+      <h1>Flick to launch anything — in a single gesture.</h1>
+      <p class="lead">
+        Ultra-lightweight anime-tactical radial quick-menu for apps, websites, folders &amp; keyboard shortcuts.
+        Hold <strong>Mouse4</strong> or <strong>Alt + Q</strong>, flick, release — at silky <strong>120+ FPS</strong> on Windows, macOS &amp; Linux.
+      </p>
+      <div class="cta-row">
+        <a id="primary-dl" class="btn btn-primary" href="https://github.com/SusantiYanto/Orbitz/releases/latest/download/orbitz-windows-x86_64-v0.1.0.zip">
+          Download for Windows (v0.1.0)
+        </a>
+        <a class="btn btn-secondary" href="https://github.com/SusantiYanto/Orbitz/releases/latest">
+          All 3-OS Releases
+        </a>
+        <a class="btn btn-secondary" href="https://github.com/SusantiYanto/Orbitz">
+          View Source
+        </a>
+      </div>
+      <div id="detected-os" class="detected">Detecting your operating system...</div>
+    </section>
+
+    <section id="themes">
+      <div class="section-kicker">Interactive Theme Gallery</div>
+      <h2 class="section-head">7 Bespoke Anime-Tactical Wheel Silhouettes</h2>
+      <div class="theme-deck">
+        <div class="wheel-stage">
+          <img id="wheel-img" src="images/wheel_astral01.png" alt="Orbitz ASTRAL-01 radial wheel preview" />
+        </div>
+        <div class="theme-controls">
+          <div>
+            <div id="theme-sub" class="theme-active-sub">ENDFIELD HUD</div>
+            <div id="theme-title" class="theme-active-title">ASTRAL-01</div>
+          </div>
+          <p id="theme-desc" class="theme-active-desc">
+            Machined stepped gunmetal L-plates with warm cream active flip, vermilion locking brackets, and tactical CAD registration crosshairs.
+          </p>
+          <div id="theme-pills" class="theme-pills"></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="studio">
+      <div class="section-kicker">Visual Configurator &amp; Quick Menu</div>
+      <h2 class="section-head">Orbitz Studio &amp; Custom Taskbar Popover</h2>
+      <img class="showcase-img" src="images/studio-showcase.png" alt="Orbitz Studio visual configurator and custom HD taskbar popover" />
+    </section>
+
+    <section id="performance">
+      <div class="section-kicker">Engineered in Pure Rust</div>
+      <h2 class="section-head">Faster Than Instant. Lighter Than a Browser Tab.</h2>
+      <div class="stats">
+        <div class="stat">
+          <div class="stat-val">0.60 MB</div>
+          <div class="stat-lbl">Idle WorkingSet RAM (0% idle CPU)</div>
+        </div>
+        <div class="stat">
+          <div class="stat-val">1.76 MB</div>
+          <div class="stat-lbl">Single native executable binary</div>
+        </div>
+        <div class="stat">
+          <div class="stat-val">535 FPS</div>
+          <div class="stat-lbl">Raw 1.0x CPU render (199 FPS @ 4K)</div>
+        </div>
+        <div class="stat">
+          <div class="stat-val">0 Telemetry</div>
+          <div class="stat-lbl">100% offline local desktop utility</div>
+        </div>
+      </div>
+    </section>
+
+    <section id="downloads">
+      <div class="section-kicker">Cross-Platform Release v0.1.0</div>
+      <h2 class="section-head">Download Orbitz for Windows, macOS &amp; Linux</h2>
+      <div class="grid">
+        <div class="card">
+          <div class="card-tag">Windows 10 / 11 · x86_64</div>
+          <h3>Windows Native</h3>
+          <p>PerMonitorV2 HiDPI layered wheel, custom HD taskbar popover, 120 FPS waitable timer &amp; low-level global hooks.</p>
+          <a href="https://github.com/SusantiYanto/Orbitz/releases/latest/download/orbitz-windows-x86_64-v0.1.0.zip">orbitz-windows-x86_64.zip</a>
+        </div>
+        <div class="card">
+          <div class="card-tag">macOS 13+ · Apple Silicon</div>
+          <h3>macOS (M1 – M4)</h3>
+          <p>Native Quartz Core CALayer transparent overlay, CGEventTap global triggers &amp; Retina multi-monitor scaling.</p>
+          <a href="https://github.com/SusantiYanto/Orbitz/releases/latest/download/orbitz-macos-arm64-v0.1.0.tar.gz">orbitz-macos-arm64.tar.gz</a>
+        </div>
+        <div class="card">
+          <div class="card-tag">macOS 13+ · Intel x64</div>
+          <h3>macOS (Intel)</h3>
+          <p>Full native AppKit &amp; CoreGraphics build for Intel Macs. Grant Accessibility permission for global triggers.</p>
+          <a href="https://github.com/SusantiYanto/Orbitz/releases/latest/download/orbitz-macos-x86_64-v0.1.0.tar.gz">orbitz-macos-x86_64.tar.gz</a>
+        </div>
+        <div class="card">
+          <div class="card-tag">Linux · X11 &amp; Wayland</div>
+          <h3>Linux x86_64</h3>
+          <p>Native XInput2 global hooks, ARGB XShape overlay, RandR multi-monitor, XTEST hotkeys &amp; Wayland IPC trigger.</p>
+          <a href="https://github.com/SusantiYanto/Orbitz/releases/latest/download/orbitz-linux-x86_64-v0.1.0.tar.gz">orbitz-linux-x86_64.tar.gz</a>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <div>Orbitz v0.1.0 — Built in Pure Rust by <a href="https://github.com/SusantiYanto">SusantiYanto</a> · MIT License</div>
+      <div>
+        <a href="https://github.com/SusantiYanto/Orbitz/releases/latest/download/SHA256SUMS.txt">SHA256SUMS.txt</a> ·
+        <a href="https://github.com/SusantiYanto/Orbitz/issues">Issues</a> ·
+        <a href="https://github.com/SusantiYanto/Orbitz">GitHub Repo</a>
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    (function () {
+      const base = "https://github.com/SusantiYanto/Orbitz/releases/latest/download/";
+      const ua = navigator.userAgent || "";
+      const plat = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
+      const primary = document.getElementById("primary-dl");
+      const det = document.getElementById("detected-os");
+
+      if (/Mac|iPhone|iPad/i.test(plat) || /Macintosh/i.test(ua)) {
+        primary.href = base + "orbitz-macos-arm64-v0.1.0.tar.gz";
+        primary.textContent = "Download for macOS Apple Silicon (v0.1.0)";
+        det.textContent = "Detected macOS · Intel build also available below";
+      } else if (/Linux/i.test(plat) || /Linux/i.test(ua)) {
+        primary.href = base + "orbitz-linux-x86_64-v0.1.0.tar.gz";
+        primary.textContent = "Download for Linux x86_64 (v0.1.0)";
+        det.textContent = "Detected Linux · Native X11 & Wayland IPC supported";
+      } else {
+        primary.href = base + "orbitz-windows-x86_64-v0.1.0.zip";
+        primary.textContent = "Download for Windows x64 (v0.1.0)";
+        det.textContent = "Detected Windows · Single 1.76 MB executable inside ZIP";
+      }
+
+      const themes = [
+        {
+          id: "astral01",
+          name: "ASTRAL-01",
+          sub: "ENDFIELD HUD",
+          accent: "#FF4E26",
+          swatches: ["#181C24", "#F4EFE6", "#FF4E26"],
+          img: "images/wheel_astral01.png",
+          desc: "Machined stepped gunmetal L-plates with warm cream active flip, vermilion locking brackets, and tactical CAD registration crosshairs."
+        },
+        {
+          id: "solarink",
+          name: "SOLAR-INK",
+          sub: "P5 / ZZZ POP",
+          accent: "#D4FF00",
+          swatches: ["#F7F4EC", "#F01E28", "#D4FF00"],
+          img: "images/wheel_solarink.png",
+          desc: "Skewed jagged comic shards over a bold black ink starburst with crimson halftone active cards and high-voltage Acid-Volt lightning slashes."
+        },
+        {
+          id: "astrolabe",
+          name: "ASTROLABE",
+          sub: "STAR-CHART",
+          accent: "#E3C17A",
+          swatches: ["#10182B", "#E3C17A", "#F6E7C8"],
+          img: "images/wheel_astrolabe.png",
+          desc: "Pointed cathedral petals framed by a dual antique-brass armillary compass ring, 8-spike sun hub, and sculpted celestial ribbon banner."
+        },
+        {
+          id: "yorha02",
+          name: "YORHA-02",
+          sub: "NIER OS",
+          accent: "#C84B31",
+          swatches: ["#DDD6BF", "#39362E", "#C84B31"],
+          img: "images/wheel_yorha02.png",
+          desc: "Pure 90° warm parchment military OS arcs with double hairline dividers, iconic 3-square mosaic markers, and crisp rectangular terminal bar."
+        },
+        {
+          id: "schalesky",
+          name: "SCHALE",
+          sub: "BLUE ARCHIVE",
+          accent: "#18B8FF",
+          swatches: ["#FFFFFF", "#15243D", "#18B8FF"],
+          img: "images/wheel_schalesky.png",
+          desc: "Clean ice-white chamfered halo wedges with electric sky-azure selection fill, deep slate telemetry core, and minimalist outer ring."
+        },
+        {
+          id: "sakurakamon",
+          name: "SAKURA",
+          sub: "SAKURA KAMON",
+          accent: "#FF6296",
+          swatches: ["#1B101D", "#FFF1F5", "#FF6296"],
+          img: "images/wheel_sakurakamon.png",
+          desc: "M-notched cherry blossom petals in deep Japanese lacquer plum, sakura blossom pink, gold-leaf stamen dots, and a scalloped Tanzaku shrine plaque."
+        },
+        {
+          id: "verdantrelic",
+          name: "VERDANT",
+          sub: "AKASHA / ZONAI",
+          accent: "#2EE59D",
+          swatches: ["#0E241E", "#2EE59D", "#D8BA72"],
+          img: "images/wheel_verdantrelic.png",
+          desc: "Floating carved jade crystal tablets with stepped Zonai temple notches, live emerald neural conduit beam, double-hex core, and true octagonal frame."
+        }
+      ];
+
+      const pillsEl = document.getElementById("theme-pills");
+      const imgEl = document.getElementById("wheel-img");
+      const titleEl = document.getElementById("theme-title");
+      const subEl = document.getElementById("theme-sub");
+      const descEl = document.getElementById("theme-desc");
+
+      function selectTheme(idx) {
+        const t = themes[idx];
+        document.documentElement.style.setProperty("--accent", t.accent);
+        imgEl.src = t.img;
+        imgEl.alt = "Orbitz " + t.name + " radial wheel preview";
+        titleEl.textContent = t.name;
+        subEl.textContent = t.sub;
+        descEl.textContent = t.desc;
+        Array.from(pillsEl.children).forEach((btn, i) => {
+          btn.classList.toggle("active", i === idx);
+        });
+      }
+
+      themes.forEach((t, idx) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "theme-pill" + (idx === 0 ? " active" : "");
+        btn.innerHTML =
+          "<span>" + t.name + "</span>" +
+          '<span class="swatches">' +
+          t.swatches.map(c => '<span class="sw" style="background:' + c + '"></span>').join("") +
+          "</span>";
+        btn.addEventListener("click", () => selectTheme(idx));
+        pillsEl.appendChild(btn);
+      });
+    })();
+  </script>
+</body>
+</html>

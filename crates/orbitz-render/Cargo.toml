@@ -1,0 +1,11 @@
+[package]
+name = "orbitz-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+orbitz-core.workspace = true
+tiny-skia.workspace = true
+fontdue.workspace = true
+log.workspace = true

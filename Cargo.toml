@@ -1,0 +1,66 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/orbitz-core",
+    "crates/orbitz-render",
+    "crates/orbitz-audio",
+    "crates/orbitz-platform",
+    "crates/orbitz-studio",
+    "crates/orbitz-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+authors = ["Orbitz Contributors"]
+license = "MIT"
+description = "Ultra-lightweight Pure Rust anime-tactical radial quick-menu"
+
+[workspace.dependencies]
+orbitz-core = { path = "crates/orbitz-core" }
+orbitz-render = { path = "crates/orbitz-render" }
+orbitz-audio = { path = "crates/orbitz-audio" }
+orbitz-platform = { path = "crates/orbitz-platform" }
+orbitz-studio = { path = "crates/orbitz-studio" }
+
+serde = { version = "1.0", features = ["derive"] }
+toml = "0.8"
+thiserror = "2.0"
+log = "0.4"
+env_logger = { version = "0.11", default-features = false }
+crossbeam-channel = "0.5"
+directories = "6.0"
+notify = "8.0"
+tiny-skia = "0.11"
+fontdue = "0.9"
+open = "5.3"
+rfd = { version = "0.15", default-features = false }
+tray-icon = { version = "0.20", default-features = false }
+muda = { version = "0.16", default-features = false }
+winit = "0.30"
+softbuffer = "0.4"
+cpal = "0.15"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Enable full LLVM SIMD auto-vectorization & loop unrolling on pixel-rendering hot crates
+# while keeping cold startup/UI glue compact!
+[profile.release.package.tiny-skia]
+opt-level = 3
+
+[profile.release.package.tiny-skia-path]
+opt-level = 3
+
+[profile.release.package.fontdue]
+opt-level = 3
+
+[profile.release.package.orbitz-render]
+opt-level = 3
+
+[profile.release.package.orbitz-studio]
+opt-level = 3
