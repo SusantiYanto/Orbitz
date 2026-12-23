@@ -1,11 +1,11 @@
 <div align="center">
 
-<img src="docs/images/hero-banner.png" alt="Orbitz v0.1.0 — Anime-Tactical Radial Quick-Menu for Windows, Linux & macOS" width="100%" />
+<img src="docs/images/hero-banner.png" alt="Orbitz v0.1.0 — Anime-Tactical Radial Quick-Menu for Windows & Linux" width="100%" />
 
 <br />
 
 [![Latest Release](https://img.shields.io/github/v/release/SusantiYanto/Orbitz?style=for-the-badge&logo=github&label=Release&color=FF4E26&labelColor=11131A)](https://github.com/SusantiYanto/Orbitz/releases/latest)
-[![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20Linux%20%7C%20macOS-D4D8E2?style=for-the-badge&labelColor=11131A)](https://susantiyanto.github.io/Orbitz/)
+[![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20Linux-D4D8E2?style=for-the-badge&labelColor=11131A)](https://susantiyanto.github.io/Orbitz/)
 [![Built With](https://img.shields.io/badge/Engine-Pure%20Rust-18B8FF?style=for-the-badge&logo=rust&labelColor=11131A)](https://www.rust-lang.org/)
 [![Idle RAM](https://img.shields.io/badge/Idle%20RAM-0.60%20MB-2EE59D?style=for-the-badge&labelColor=11131A)](#performance--architecture)
 [![License](https://img.shields.io/badge/License-MIT-7C8599?style=for-the-badge&labelColor=11131A)](LICENSE)
@@ -20,7 +20,7 @@
   <a href="https://susantiyanto.github.io/Orbitz/"><strong>⬇ Download Orbitz v0.1.0</strong></a> ·
   <a href="#seven-signature-anime-themes"><strong>7 Themes</strong></a> ·
   <a href="#orbitz-studio--taskbar-popover"><strong>Studio &amp; Tray</strong></a> ·
-  <a href="#downloads-v010"><strong>All 20 Packages</strong></a> ·
+  <a href="#downloads-v010"><strong>All 17 Packages</strong></a> ·
   <a href="#installation--usage-guide"><strong>Install &amp; Usage</strong></a> ·
   <a href="#security--integrity-verification"><strong>Security &amp; SHA-256</strong></a> ·
   <a href="#build-from-source"><strong>Build from Source</strong></a>
@@ -65,7 +65,7 @@ Every theme is hand-engineered with its own **distinct vector silhouette**, **ce
 </p>
 
 - **Native Zero-WebView Studio (`orbitz studio`):** Left-click the tray icon to customize up to 8 wheel slots, pick from 16 built-in vector icons, browse executables/folders or paste URLs instantly, record any primary/fallback trigger (`Mouse4`, `Mouse5`, `Alt+Q`, `Ctrl+Space`, etc.), preview all 7 themes live at 120 FPS, and tune deadzone, wheel radius, telemetry ring & procedural SFX.
-- **Custom HD Taskbar Popover (Windows) & Full Native Tray Menu (Linux / macOS):** Right-click the tray icon to open Studio, trigger the wheel, pause/resume global hooks, reload `orbitz.toml`, or swap between all 7 themes in a single click.
+- **Custom HD Taskbar Popover (Windows) & Full Native Tray Menu (Linux):** Right-click the tray icon to open Studio, trigger the wheel, pause/resume global hooks, reload `orbitz.toml`, or swap between all 7 themes in a single click.
 
 ---
 
@@ -74,10 +74,10 @@ Every theme is hand-engineered with its own **distinct vector silhouette**, **ce
 - **Muscle-Memory Radial Marking Menu:** Hold **`Mouse4`** or **`Alt + Q`** anywhere on screen, flick toward any slot, and release — or switch to **Toggle & Click** mode. Angular hysteresis (`6.5°`) and Schmitt-trigger deadzone protection eliminate accidental misfires.
 - **Expert Flick Zero-Latency Launch:** Fast flicks (`≤ 140 ms`) execute immediately with a sleek marking trail without waiting for the bloom animation.
 - **4 Action Types per Slot (1–8 Slots):**
-  - **App:** Launch any executable, `.lnk` shortcut, `.app` bundle, `.desktop` file, or CLI binary with optional arguments.
+  - **App:** Launch any executable, `.lnk` shortcut, `.desktop` file, or CLI binary with optional arguments.
   - **Website:** Open any URL (`youtube.com`, `https://...`, `localhost:3000`) in your default browser — plus native OS URI schemes (`ms-settings:`, `mailto:`, `steam:`).
-  - **Folder:** Jump straight to any directory (`~`, Documents, project folders) in Explorer / Finder / file manager.
-  - **Shortcut (Hotkey):** Synthesize global OS key chords (`Win+Shift+S`, `Win+.`, `Cmd+Shift+4`, `Ctrl+Cmd+Space`, etc.) natively.
+  - **Folder:** Jump straight to any directory (`~`, Documents, project folders) in Explorer / file manager.
+  - **Shortcut (Hotkey):** Synthesize global OS key chords (`Win+Shift+S`, `Win+.`, `Ctrl+Shift+M`, etc.) natively.
 - **Balanced Default 8-Slot Clock Layout:**
   - Cardinals (fastest flicks): **N** `YOUTUBE` · **E** `EXPLORER` · **S** `CMD` · **W** `NOTEPAD`
   - Diagonals (paired tools): **NE** `CAPTURE` · **SE** `SETTING` · **SW** `TASK MGR` · **NW** `EMOJI`
@@ -99,13 +99,13 @@ Measured directly on the native Windows release build (`orbitz.exe`):
 | **Wheel Hover Render (`1.5x` HiDPI)** | **4.45 ms / frame (225 FPS)** |
 | **Wheel Hover Render (`2.0x` 4K/Retina)** | **4.53 ms / frame (221 FPS)** |
 | **Telemetry / Network Calls** | **0** *(100% local offline utility)* |
-| **OS Support** | **Windows 10/11 (`x64`/`x86`/`arm64`) · Linux (`x86_64`/`aarch64`, X11 & Wayland) · macOS 13+ (`arm64`/`x64`/`universal`)** |
+| **OS Support** | **Windows 10/11 (`x64`/`x86`/`arm64`) · Linux (`x86_64`/`aarch64`, X11 & Wayland)** |
 
 ---
 
 ## Downloads (v0.1.0)
 
-Visit the [**Orbitz Download Page**](https://susantiyanto.github.io/Orbitz/) (auto-detects your OS) or download any of the **20 official packages** + **`SHA256SUMS.txt`** + **Source Code** from [**GitHub Releases (v0.1.0)**](https://github.com/SusantiYanto/Orbitz/releases/latest):
+Visit the [**Orbitz Download Page**](https://susantiyanto.github.io/Orbitz/) (auto-detects your OS) or download any of the **17 official packages** + **`SHA256SUMS.txt`** + **Source Code** from [**GitHub Releases (v0.1.0)**](https://github.com/SusantiYanto/Orbitz/releases/latest):
 
 ### Windows (Windows 10 & Windows 11)
 
@@ -123,14 +123,6 @@ Visit the [**Orbitz Download Page**](https://susantiyanto.github.io/Orbitz/) (au
 | **Ubuntu / Debian / Mint / Pop!_OS** | `Orbitz_0.1.0_amd64.deb` | `Orbitz_0.1.0_arm64.deb` |
 | **Fedora / RHEL / openSUSE** | `Orbitz_0.1.0_x86_64.rpm` | `Orbitz_0.1.0_aarch64.rpm` |
 | **Portable Tarball** | `Orbitz_0.1.0_linux-x86_64.tar.gz` | `Orbitz_0.1.0_linux-aarch64.tar.gz` |
-
-### macOS (macOS 13+ Apple Silicon & Intel)
-
-| Format | File | Description |
-| :--- | :--- | :--- |
-| **Universal Disk Image (Recommended)** | `Orbitz_0.1.0_macos-universal.dmg` | Single universal `Orbitz.app` for both Apple Silicon & Intel Macs |
-| **Apple Silicon (`arm64`)** | `Orbitz_0.1.0_macos-arm64.dmg` | Native M1–M4 build |
-| **Intel (`x64`)** | `Orbitz_0.1.0_macos-x64.dmg` | Native Intel x86_64 build |
 
 ### Checksums & Source Code
 - **`SHA256SUMS.txt`** — SHA-256 checksum manifest for every release package.
@@ -174,15 +166,6 @@ Visit the [**Orbitz Download Page**](https://susantiyanto.github.io/Orbitz/) (au
   - On **Wayland** (*Hyprland, Sway, KDE Plasma 6, River, Wayfire, Niri, GNOME*), Orbitz uses native **`zwlr_layer_shell_v1`** (or XWayland fallback on GNOME). Bind a compositor shortcut to `orbitz trigger` — see [docs/wayland-setup.md](docs/wayland-setup.md).
   - If your desktop lacks `libayatana-appindicator3`, Orbitz still runs cleanly without a tray icon (`orbitz studio` opens the configurator anytime).
 
-### macOS (Apple Silicon & Intel)
-1. Open **`Orbitz_0.1.0_macos-universal.dmg`** *(or `arm64.dmg` / `x64.dmg`)* and drag **`Orbitz.app`** into **`/Applications`**.
-2. **First Launch (Gatekeeper):** Right-click `Orbitz.app` → **Open**, or run:
-   ```bash
-   xattr -dr com.apple.quarantine /Applications/Orbitz.app
-   ```
-3. Grant **Accessibility** permission under **System Settings → Privacy & Security → Accessibility** so `CGEventTap` can listen for global `Mouse4` / `Option+Q` triggers.
-4. Click the **Orbitz** menu bar icon to open **Orbitz Studio**, switch themes, trigger the wheel, or pause hooks.
-
 ---
 
 ## CLI Subcommands
@@ -211,10 +194,6 @@ Always verify your download against **`SHA256SUMS.txt`** from the Release page:
 - **Linux:**
   ```bash
   sha256sum -c SHA256SUMS.txt --ignore-missing
-  ```
-- **macOS:**
-  ```bash
-  shasum -a 256 -c SHA256SUMS.txt --ignore-missing
   ```
 
 ---

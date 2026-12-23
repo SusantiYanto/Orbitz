@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Orbitz v0.1.0 — Anime-Tactical Radial Quick-Menu</title>
-  <meta name="description" content="Flick to launch anything in a single gesture. Ultra-lightweight Pure Rust anime-tactical radial quick-menu for apps, websites, folders & shortcuts (0.60 MB idle RAM, ~1.87 MB binary, 7 bespoke themes) for Windows, Linux & macOS." />
+  <meta name="description" content="Flick to launch anything in a single gesture. Ultra-lightweight Pure Rust anime-tactical radial quick-menu for apps, websites, folders & shortcuts (0.60 MB idle RAM, ~1.87 MB binary, 7 bespoke themes) for Windows & Linux." />
   <link rel="icon" type="image/png" href="images/icon.png" />
   <style>
     :root {
@@ -338,7 +338,7 @@
         <a href="#themes">7 Themes</a>
         <a href="#studio">Studio &amp; Tray</a>
         <a href="#performance">Performance</a>
-        <a href="#downloads">All 20 Downloads</a>
+        <a href="#downloads">All 17 Downloads</a>
         <a href="https://github.com/SusantiYanto/Orbitz/blob/main/SECURITY.md">Security</a>
         <a href="https://github.com/SusantiYanto/Orbitz">GitHub</a>
       </nav>
@@ -352,14 +352,14 @@
       <h1>Flick to launch anything — in a single gesture.</h1>
       <p class="lead">
         Ultra-lightweight anime-tactical radial quick-menu for apps, websites, folders &amp; keyboard shortcuts.
-        Hold <strong>Mouse4</strong> or <strong>Alt + Q</strong>, flick, release — at silky <strong>120+ FPS</strong> on Windows, Linux &amp; macOS.
+        Hold <strong>Mouse4</strong> or <strong>Alt + Q</strong>, flick, release — at silky <strong>120+ FPS</strong> on Windows &amp; Linux.
       </p>
       <div class="cta-row">
         <a id="primary-dl" class="btn btn-primary" href="https://github.com/SusantiYanto/Orbitz/releases/latest/download/Orbitz_0.1.0_windows-x64-setup.exe">
           Download for Windows x64 (v0.1.0)
         </a>
         <a class="btn btn-secondary" href="#downloads">
-          All 20 Packages
+          All 17 Packages
         </a>
         <a class="btn btn-secondary" href="https://github.com/SusantiYanto/Orbitz">
           View Source
@@ -418,14 +418,13 @@
     </section>
 
     <section id="downloads">
-      <div class="section-kicker">Official Release v0.1.0 · 20 Packages + SHA256SUMS + Source</div>
-      <h2 class="section-head">Download Orbitz for Windows, Linux &amp; macOS</h2>
+      <div class="section-kicker">Official Release v0.1.0 · 17 Packages + SHA256SUMS + Source</div>
+      <h2 class="section-head">Download Orbitz for Windows &amp; Linux</h2>
 
       <div class="os-bar">
         <div class="os-tabs" role="tablist">
           <button class="os-tab active" data-os="windows">Windows (9)</button>
           <button class="os-tab" data-os="linux">Linux (8)</button>
-          <button class="os-tab" data-os="macos">macOS (3)</button>
         </div>
         <div class="release-meta">
           <a href="https://github.com/SusantiYanto/Orbitz/releases/latest/download/SHA256SUMS.txt">SHA256SUMS.txt</a>
@@ -536,30 +535,6 @@
           Supports <strong>X11</strong> (native XInput2 global hooks) and <strong>Wayland</strong> (native <code>zwlr_layer_shell_v1</code> on Hyprland/Sway/KDE 6 + XWayland fallback on GNOME — bind your shortcut to <code>orbitz trigger</code>). Verify with <code>sha256sum -c SHA256SUMS.txt --ignore-missing</code>.
         </div>
       </div>
-
-      <!-- MACOS (3 packages) -->
-      <div class="dl-panel" id="panel-macos">
-        <div class="grid">
-          <div class="card rec">
-            <div class="card-top"><h3>macOS Universal DMG</h3><span class="card-tag hot">Recommended</span></div>
-            <p>Single universal <code>Orbitz.app</code> disk image running natively on both Apple Silicon (M1–M4) &amp; Intel Macs.</p>
-            <a href="https://github.com/SusantiYanto/Orbitz/releases/latest/download/Orbitz_0.1.0_macos-universal.dmg">macos-universal.dmg</a>
-          </div>
-          <div class="card">
-            <div class="card-top"><h3>macOS Apple Silicon DMG</h3><span class="card-tag">arm64</span></div>
-            <p>Dedicated M1–M4 disk image with native Quartz Core Retina rendering &amp; CGEventTap.</p>
-            <a href="https://github.com/SusantiYanto/Orbitz/releases/latest/download/Orbitz_0.1.0_macos-arm64.dmg">macos-arm64.dmg</a>
-          </div>
-          <div class="card">
-            <div class="card-top"><h3>macOS Intel DMG</h3><span class="card-tag">x64</span></div>
-            <p>Dedicated Intel x86_64 macOS disk image.</p>
-            <a href="https://github.com/SusantiYanto/Orbitz/releases/latest/download/Orbitz_0.1.0_macos-x64.dmg">macos-x64.dmg</a>
-          </div>
-        </div>
-        <div class="note-box">
-          Community builds are ad-hoc signed. On first launch, right-click <code>Orbitz.app</code> → <strong>Open</strong> (or run <code>xattr -dr com.apple.quarantine /Applications/Orbitz.app</code>), and grant <strong>Accessibility</strong> permission for global triggers. Verify with <code>shasum -a 256 -c SHA256SUMS.txt --ignore-missing</code>.
-        </div>
-      </div>
     </section>
 
     <footer>
@@ -589,12 +564,7 @@
         btn.addEventListener("click", () => selectOs(btn.dataset.os));
       });
 
-      if (/Mac|iPhone|iPad/i.test(plat) || /Macintosh/i.test(ua)) {
-        primary.href = base + "Orbitz_0.1.0_macos-universal.dmg";
-        primary.textContent = "Download for macOS Universal (v0.1.0)";
-        det.textContent = "Detected macOS · Apple Silicon & Intel Universal DMG ready";
-        selectOs("macos");
-      } else if (/Linux/i.test(plat) || /Linux/i.test(ua)) {
+      if (/Linux/i.test(plat) || /Linux/i.test(ua)) {
         primary.href = base + "Orbitz_0.1.0_linux-x86_64.AppImage";
         primary.textContent = "Download for Linux AppImage (v0.1.0)";
         det.textContent = "Detected Linux · AppImage, .deb, .rpm & .tar.gz available below";
