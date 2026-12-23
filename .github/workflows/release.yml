@@ -14,6 +14,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -177,6 +181,9 @@ jobs:
           AI_ARCH="${{ matrix.appimage_arch }}"
           mkdir -p dist
 
+          # Validate Freedesktop .desktop file before packaging
+          desktop-file-validate packaging/linux/orbitz.desktop
+
           # 1. Portable tar.gz
           STAGE="dist/Orbitz_${VER}_linux-${ARCH_NAME}"
           mkdir -p "$STAGE"
@@ -306,14 +313,16 @@ jobs:
           # 1. Generate multi-resolution Orbitz.icns from 512px PNG master logo
           ICONSET="dist/Orbitz.iconset"
           mkdir -p "$ICONSET"
-          for sz in 16 32 64 128 256 512; do
-            sips -z "$sz" "$sz" assets/orbitz-logo.png --out "$ICONSET/icon_${sz}x${sz}.png" >/dev/null
-          done
-          cp "$ICONSET/icon_32x32.png"   "$ICONSET/icon_16x16@2x.png"
-          cp "$ICONSET/icon_64x64.png"   "$ICONSET/icon_32x32@2x.png"
-          cp "$ICONSET/icon_256x256.png" "$ICONSET/icon_128x128@2x.png"
-          cp "$ICONSET/icon_512x512.png" "$ICONSET/icon_256x256@2x.png"
-          cp "$ICONSET/icon_512x512.png" "$ICONSET/icon_512x512@2x.png"
+          sips -z 16 16     assets/orbitz-logo.png --out "$ICONSET/icon_16x16.png" >/dev/null
+          sips -z 32 32     assets/orbitz-logo.png --out "$ICONSET/icon_16x16@2x.png" >/dev/null
+          sips -z 32 32     assets/orbitz-logo.png --out "$ICONSET/icon_32x32.png" >/dev/null
+          sips -z 64 64     assets/orbitz-logo.png --out "$ICONSET/icon_32x32@2x.png" >/dev/null
+          sips -z 128 128   assets/orbitz-logo.png --out "$ICONSET/icon_128x128.png" >/dev/null
+          sips -z 256 256   assets/orbitz-logo.png --out "$ICONSET/icon_128x128@2x.png" >/dev/null
+          sips -z 256 256   assets/orbitz-logo.png --out "$ICONSET/icon_256x256.png" >/dev/null
+          sips -z 512 512   assets/orbitz-logo.png --out "$ICONSET/icon_256x256@2x.png" >/dev/null
+          sips -z 512 512   assets/orbitz-logo.png --out "$ICONSET/icon_512x512.png" >/dev/null
+          sips -z 1024 1024 assets/orbitz-logo.png --out "$ICONSET/icon_512x512@2x.png" >/dev/null
           iconutil -c icns "$ICONSET" -o dist/Orbitz.icns
           rm -rf "$ICONSET"
 
@@ -392,6 +401,13 @@ jobs:
           TAG="${{ needs.prepare.outputs.tag }}"
           TITLE="Orbitz ${TAG} — Windows, Linux & macOS Release"
           if gh release view "$TAG" >/dev/null 2>&1; then
+            # Remove any stale legacy assets so only the clean 20 packages + SHA256SUMS.txt remain
+            for old in $(gh release view "$TAG" --json assets --jq '.assets[].name'); do
+              case "$old" in
+                Orbitz_*|SHA256SUMS.txt) ;;
+                *) gh release delete-asset "$TAG" "$old" --yes || true ;;
+              esac
+            done
             gh release edit "$TAG" --title "$TITLE" --notes-file docs/RELEASE_NOTES.md --latest
             gh release upload "$TAG" release-assets/* --clobber
           else

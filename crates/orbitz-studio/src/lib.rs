@@ -439,12 +439,14 @@ impl StudioApp {
         let kind = self.current_slice_kind();
         match kind {
             SliceActionKind::App => {
-                let mut dlg = rfd::FileDialog::new().set_title("Select Application (.exe / .lnk / .app)");
                 #[cfg(target_os = "windows")]
-                {
-                    dlg = dlg.add_filter("Applications & Shortcuts", &["exe", "lnk", "bat", "cmd"]);
-                    dlg = dlg.add_filter("All Files", &["*"]);
-                }
+                let dlg = rfd::FileDialog::new()
+                    .set_title("Select Application (.exe / .lnk / .app)")
+                    .add_filter("Applications & Shortcuts", &["exe", "lnk", "bat", "cmd"])
+                    .add_filter("All Files", &["*"]);
+                #[cfg(not(target_os = "windows"))]
+                let dlg = rfd::FileDialog::new()
+                    .set_title("Select Application (.exe / .lnk / .app)");
                 if let Some(path) = dlg.pick_file() {
                     let stem = path
                         .file_stem()

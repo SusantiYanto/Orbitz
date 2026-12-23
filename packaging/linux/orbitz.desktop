@@ -6,11 +6,6 @@ Comment=Ultra-lightweight Pure Rust anime-tactical radial quick-menu
 Exec=orbitz
 Icon=orbitz
 Terminal=false
-Categories=Utility;Productivity;
+Categories=Utility;
 Keywords=launcher;radial;menu;shortcut;quick-menu;rust;
 StartupNotify=false
-Actions=studio;
-
-[Desktop Action studio]
-Name=Open Orbitz Studio
-Exec=orbitz studio
