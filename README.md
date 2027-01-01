@@ -1,55 +1,56 @@
 <div align="center">
 
-<img src="docs/images/hero-banner.png" alt="Orbitz v0.1.0 — Anime-Tactical Radial Quick-Menu for Windows & Linux" width="100%" />
+<img src="docs/images/hero-banner.png" alt="Orbitz v0.2.0 — Anime-Tactical Radial Quick-Menu for Windows & Linux" width="100%" />
 
 <br />
 
 [![Latest Release](https://img.shields.io/github/v/release/SusantiYanto/Orbitz?style=for-the-badge&logo=github&label=Release&color=FF4E26&labelColor=11131A)](https://github.com/SusantiYanto/Orbitz/releases/latest)
-[![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20Linux-D4D8E2?style=for-the-badge&labelColor=11131A)](https://susantiyanto.github.io/Orbitz/)
+[![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20Linux%20(1%3A1%20Parity)-D4D8E2?style=for-the-badge&labelColor=11131A)](https://susantiyanto.github.io/Orbitz/)
 [![Built With](https://img.shields.io/badge/Engine-Pure%20Rust-18B8FF?style=for-the-badge&logo=rust&labelColor=11131A)](https://www.rust-lang.org/)
-[![Idle RAM](https://img.shields.io/badge/Idle%20RAM-0.60%20MB-2EE59D?style=for-the-badge&labelColor=11131A)](#performance--architecture)
+[![Idle RAM](https://img.shields.io/badge/Idle%20RAM-0.61%20MB-2EE59D?style=for-the-badge&labelColor=11131A)](#performance--architecture)
 [![License](https://img.shields.io/badge/License-MIT-7C8599?style=for-the-badge&labelColor=11131A)](LICENSE)
 
 <p>
   <strong>Flick to launch anything — in a single gesture.</strong><br />
-  Ultra-lightweight <strong>Pure Rust</strong> anime-tactical radial quick-menu for apps, websites, folders &amp; keyboard shortcuts.<br />
-  Engineered for <strong>0.60 MB idle RAM</strong>, <strong>~1.87 MB single binary</strong>, <strong>120+ FPS native vector rendering</strong>, <strong>zero WebView</strong>, and <strong>100% offline privacy</strong>.
+  Ultra-lightweight <strong>Pure Rust</strong> anime-tactical radial quick-menu for apps, websites, folders, media, snippets &amp; shortcuts.<br />
+  Engineered for <strong>0.61 MB idle RAM</strong>, <strong>1.94 MB native Win64 binary</strong>, <strong>278 FPS native vector rendering</strong>, <strong>zero WebView</strong>, and <strong>100% offline privacy</strong>.
 </p>
 
 <p>
-  <a href="https://susantiyanto.github.io/Orbitz/"><strong>⬇ Download Orbitz v0.1.0</strong></a> ·
+  <a href="https://susantiyanto.github.io/Orbitz/"><strong>⬇ Download Orbitz v0.2.0</strong></a> ·
+  <a href="#whats-new-in-v020"><strong>What's New</strong></a> ·
   <a href="#seven-signature-anime-themes"><strong>7 Themes</strong></a> ·
   <a href="#orbitz-studio--taskbar-popover"><strong>Studio &amp; Tray</strong></a> ·
-  <a href="#downloads-v010"><strong>All 17 Packages</strong></a> ·
-  <a href="#installation--usage-guide"><strong>Install &amp; Usage</strong></a> ·
-  <a href="#security--integrity-verification"><strong>Security &amp; SHA-256</strong></a> ·
-  <a href="#build-from-source"><strong>Build from Source</strong></a>
+  <a href="#downloads-v020"><strong>Installers</strong></a> ·
+  <a href="#installation--usage-guide"><strong>Usage</strong></a> ·
+  <a href="#security--integrity-verification"><strong>SHA-256</strong></a>
 </p>
 
 </div>
 
 ---
 
-## What Is Orbitz?
+## What's New in v0.2.0
 
-**Orbitz** is a zero-bloat, native radial quick-menu built from the ground up in **Pure Rust**. Instead of alt-tabbing, digging through Start Menus, or cluttering your desktop with shortcuts, you simply hold **`Mouse4`** (or **`Alt + Q`**) anywhere on screen, flick your cursor toward one of 8 customizable slots, and release — launching apps, websites, folders, or OS keyboard shortcuts in a single fluid muscle-memory motion.
-
-Every pixel — from the 7 bespoke anime-tactical radial wheels to the native **Orbitz Studio** visual configurator and the custom HD Windows taskbar popover — is rendered natively with `tiny-skia` + `fontdue` with **zero Electron, zero WebView2, zero runtime DLLs, and zero telemetry**.
+- **Redesigned Orbitz Studio v0.2:** Carbon-graphite top navigation bar, dirty-rect 60 FPS fullscreen blitting, instant `WM_PAINT` cache repaint, proportional **Wheel Scale (60%–160%)**, and independent toggles for **Outer Telemetry Ring**, **Bottom Action HUD**, and **Live Cursor Tracking Line**.
+- **Zero-Flicker Hold & Toggle + Confirm Selection:** Choose **Release Trigger**, **Left Click**, or **Right Click** to confirm slices; radial wheel opens centered directly on your cursor anywhere on screen.
+- **Full 1:1 Windows & Linux Parity:** Direct native Win32 launcher (`CreateProcessW` + `App Paths` + `ShellExecuteW`) on Windows; native `playerctl`/`wpctl`/`pactl` media, auto-detected Linux screenshot & task manager, X11 anti-repeat hold fix, Wayland `zwlr_layer_shell_v1` DPI fix, and Linux tray mode toggle.
+- **Smart Launch & Ultra-Low Footprint:** Manual launch opens Orbitz Studio immediately; OS startup (`--background`) runs silently in the tray at **0.61 MB RAM**.
 
 ---
 
 ## Seven Signature Anime Themes
 
 <p align="center">
-  <img src="docs/images/themes-showcase.png" alt="Orbitz v0.1.0 — Seven Bespoke Anime-Tactical Radial Wheel Themes" width="100%" />
+  <img src="docs/images/themes-showcase.png" alt="Orbitz v0.2.0 — Seven Bespoke Anime-Tactical Radial Wheel Themes" width="100%" />
 </p>
 
-Every theme is hand-engineered with its own **distinct vector silhouette**, **center aperture hub**, **outer telemetry orbital**, **active selection crest**, and **bottom nameplate** — zero generic color swaps:
+Every theme is hand-engineered with its own **distinct vector silhouette**, **center aperture hub**, **outer telemetry orbital**, **active selection crest**, and **high-contrast bottom nameplate**:
 
 | Theme | Aesthetic Inspiration | Signature Craft |
 | :--- | :--- | :--- |
 | **`ASTRAL-01`** | *Arknights: Endfield HUD* | Machined stepped gunmetal L-plates, vermilion lock brackets & CAD crosshairs |
-| **`SOLAR-INK`** | *Persona 5 / ZZZ Comic Pop* | Skewed jagged comic shards, halftone dot clusters, starburst ink & Acid-Volt lightning |
+| **`SOLAR-INK`** | *Persona 5 / ZZZ Comic Pop* | Skewed jagged comic shards, halftone dot clusters, Phantom Crimson offset pill & Acid-Volt slashes |
 | **`ASTROLABE`** | *Honkai: Star Rail / Metaphor* | Pointed cathedral petals, 8-spike brass sun-compass hub & double armillary star ring |
 | **`YORHA-02`** | *NieR: Automata OS* | Pure 90° warm parchment military arcs, hairline rules & iconic 3-square mosaic ticks |
 | **`SCHALE`** | *Blue Archive Kivotos* | Crisp ice-white chamfered halo wedges & electric sky-azure outer ring |
@@ -64,116 +65,64 @@ Every theme is hand-engineered with its own **distinct vector silhouette**, **ce
   <img src="docs/images/studio-showcase.png" alt="Orbitz Studio Configurator and Custom HD Taskbar Popover" width="100%" />
 </p>
 
-- **Native Zero-WebView Studio (`orbitz studio`):** Left-click the tray icon to customize up to 8 wheel slots, pick from 16 built-in vector icons, browse executables/folders or paste URLs instantly, record any primary/fallback trigger (`Mouse4`, `Mouse5`, `Alt+Q`, `Ctrl+Space`, etc.), preview all 7 themes live at 120 FPS, and tune deadzone, wheel radius, telemetry ring & procedural SFX.
-- **Custom HD Taskbar Popover (Windows) & Full Native Tray Menu (Linux):** Right-click the tray icon to open Studio, trigger the wheel, pause/resume global hooks, reload `orbitz.toml`, or swap between all 7 themes in a single click.
-
----
-
-## Key Features
-
-- **Muscle-Memory Radial Marking Menu:** Hold **`Mouse4`** or **`Alt + Q`** anywhere on screen, flick toward any slot, and release — or switch to **Toggle & Click** mode. Angular hysteresis (`6.5°`) and Schmitt-trigger deadzone protection eliminate accidental misfires.
-- **Expert Flick Zero-Latency Launch:** Fast flicks (`≤ 140 ms`) execute immediately with a sleek marking trail without waiting for the bloom animation.
-- **4 Action Types per Slot (1–8 Slots):**
-  - **App:** Launch any executable, `.lnk` shortcut, `.desktop` file, or CLI binary with optional arguments.
-  - **Website:** Open any URL (`youtube.com`, `https://...`, `localhost:3000`) in your default browser — plus native OS URI schemes (`ms-settings:`, `mailto:`, `steam:`).
-  - **Folder:** Jump straight to any directory (`~`, Documents, project folders) in Explorer / file manager.
-  - **Shortcut (Hotkey):** Synthesize global OS key chords (`Win+Shift+S`, `Win+.`, `Ctrl+Shift+M`, etc.) natively.
-- **Balanced Default 8-Slot Clock Layout:**
-  - Cardinals (fastest flicks): **N** `YOUTUBE` · **E** `EXPLORER` · **S** `CMD` · **W** `NOTEPAD`
-  - Diagonals (paired tools): **NE** `CAPTURE` · **SE** `SETTING` · **SW** `TASK MGR` · **NW** `EMOJI`
-- **Procedural Micro-SFX:** Synthesized in-memory tactile open, tick, confirm, and cancel cues (lazy background audio worker — 0 threads when muted or idle, supports `F32`/`F64`/`I16`/`I32`/`U16` devices).
-- **Start at Login & Hot-Reload Config:** Human-readable `orbitz.toml` with automatic 45 ms debounced hot-reload and native OS autostart registration (`start_at_login = true`).
+- **Native Zero-WebView Studio (`orbitz studio`):** Customize 1–8 slots & nested sub-menus across **8 action types** (*App, Website, Folder, Shortcut, Media, Snippet, System, Sub-Menu*), pick built-in vector icons, record primary/fallback triggers, choose **Hold & Flick** or **Toggle & Click** + **Release / Left-Click / Right-Click** confirmation, and tune wheel scale, geometry, HUD overlays & procedural SFX live at 120 FPS.
+- **Custom HD Taskbar Popover (Windows) & Native Tray Menu (Linux):** Right-click the tray icon to open Studio, trigger the wheel, toggle Hold/Toggle mode, pause global hooks, reload `orbitz.toml`, or swap themes in one click.
 
 ---
 
 ## Performance & Architecture
 
-Measured directly on the native Windows release build (`orbitz.exe`):
-
-| Metric | Orbitz v0.1.0 |
+| Metric | Orbitz v0.2.0 |
 | :--- | :--- |
-| **Single Release Binary** | **~1.87 MB** *(zero Electron, zero WebView2, zero external DLLs)* |
-| **Idle WorkingSet RAM** | **0.60 MB** *(pixmap & DIB buffers freed immediately on hide)* |
-| **Idle CPU Usage** | **~0.00%** *(lock-free mouse hook fast-path + event-driven `select!` idle sleep)* |
-| **Wheel Hover Render (`1.0x`)** | **1.74 ms / frame (576 FPS)** *(locked to silky 120 FPS high-res pacing)* |
-| **Wheel Hover Render (`1.5x` HiDPI)** | **4.45 ms / frame (225 FPS)** |
-| **Wheel Hover Render (`2.0x` 4K/Retina)** | **4.53 ms / frame (221 FPS)** |
+| **Release Binary (Windows x64)** | **1.94 MB** *(zero Electron, zero WebView2, zero runtime DLLs)* |
+| **Idle Daemon WorkingSet RAM** | **0.61 MB** *(0% idle CPU, pixmap buffers freed immediately on hide)* |
+| **Linux Render Benchmark (`1.0x`)** | **3.59 ms / frame (278 FPS)** |
+| **Linux Render Benchmark (`1.5x` HiDPI)** | **4.87 ms / frame (205 FPS)** |
+| **Linux Render Benchmark (`2.0x` 4K/Retina)** | **5.53 ms / frame (181 FPS)** |
 | **Telemetry / Network Calls** | **0** *(100% local offline utility)* |
-| **OS Support** | **Windows 10/11 (`x64`/`x86`/`arm64`) · Linux (`x86_64`/`aarch64`, X11 & Wayland)** |
+| **OS Support** | **Windows 10/11 (`x64`) · Linux (`x86_64`, X11 & Wayland)** |
 
 ---
 
-## Downloads (v0.1.0)
+## Downloads (v0.2.0)
 
-Visit the [**Orbitz Download Page**](https://susantiyanto.github.io/Orbitz/) (auto-detects your OS) or download any of the **17 official packages** + **`SHA256SUMS.txt`** + **Source Code** from [**GitHub Releases (v0.1.0)**](https://github.com/SusantiYanto/Orbitz/releases/latest):
+Visit the [**Orbitz Download Page**](https://susantiyanto.github.io/Orbitz/) (auto-detects your OS) or grab any package directly from [**GitHub Releases (v0.2.0)**](https://github.com/SusantiYanto/Orbitz/releases/tag/v0.2.0):
 
-### Windows (Windows 10 & Windows 11)
-
-| Architecture | Installer (`.exe`) | Enterprise MSI (`.msi`) | Portable Archive (`.zip`) |
-| :--- | :--- | :--- | :--- |
-| **64-bit (`x64`) — Recommended** | `Orbitz_0.1.0_windows-x64-setup.exe` | `Orbitz_0.1.0_windows-x64.msi` | `Orbitz_0.1.0_windows-x64-portable.zip` |
-| **32-bit (`x86`)** | `Orbitz_0.1.0_windows-x86-setup.exe` | `Orbitz_0.1.0_windows-x86.msi` | `Orbitz_0.1.0_windows-x86-portable.zip` |
-| **ARM64 (`arm64`)** | `Orbitz_0.1.0_windows-arm64-setup.exe` | `Orbitz_0.1.0_windows-arm64.msi` | `Orbitz_0.1.0_windows-arm64-portable.zip` |
-
-### Linux (X11, Native Wayland `wlr-layer-shell`, & XWayland)
-
-| Format / Distro | `x86_64` (`amd64`) | `aarch64` (`arm64`) |
-| :--- | :--- | :--- |
-| **Universal AppImage** | `Orbitz_0.1.0_linux-x86_64.AppImage` | `Orbitz_0.1.0_linux-aarch64.AppImage` |
-| **Ubuntu / Debian / Mint / Pop!_OS** | `Orbitz_0.1.0_amd64.deb` | `Orbitz_0.1.0_arm64.deb` |
-| **Fedora / RHEL / openSUSE** | `Orbitz_0.1.0_x86_64.rpm` | `Orbitz_0.1.0_aarch64.rpm` |
-| **Portable Tarball** | `Orbitz_0.1.0_linux-x86_64.tar.gz` | `Orbitz_0.1.0_linux-aarch64.tar.gz` |
-
-### Checksums & Source Code
-- **`SHA256SUMS.txt`** — SHA-256 checksum manifest for every release package.
-- **Source Code** — Official `Source code (zip)` and `Source code (tar.gz)` archives attached automatically to every GitHub Release.
+| Platform | Package | Type | Size |
+| :--- | :--- | :--- | :---: |
+| **Windows x64** | [`Orbitz-Setup-v0.2.0-win64.exe`](https://github.com/SusantiYanto/Orbitz/releases/download/v0.2.0/Orbitz-Setup-v0.2.0-win64.exe) | Installer *(Recommended)* | `2.81 MB` |
+| **Windows x64** | [`Orbitz-v0.2.0-win64-portable.zip`](https://github.com/SusantiYanto/Orbitz/releases/download/v0.2.0/Orbitz-v0.2.0-win64-portable.zip) | Portable ZIP | `0.95 MB` |
+| **Linux x86_64** | [`Orbitz-v0.2.0-linux-x86_64.AppImage`](https://github.com/SusantiYanto/Orbitz/releases/download/v0.2.0/Orbitz-v0.2.0-linux-x86_64.AppImage) | Universal AppImage *(Recommended)* | `2.45 MB` |
+| **Linux Debian/Ubuntu** | [`orbitz_0.2.0_amd64.deb`](https://github.com/SusantiYanto/Orbitz/releases/download/v0.2.0/orbitz_0.2.0_amd64.deb) | APT `.deb` | `1.41 MB` |
+| **Linux Fedora/RHEL** | [`orbitz-0.2.0-1.x86_64.rpm`](https://github.com/SusantiYanto/Orbitz/releases/download/v0.2.0/orbitz-0.2.0-1.x86_64.rpm) | RPM `.rpm` | `1.41 MB` |
+| **Linux x86_64** | [`Orbitz-v0.2.0-linux-x86_64.tar.gz`](https://github.com/SusantiYanto/Orbitz/releases/download/v0.2.0/Orbitz-v0.2.0-linux-x86_64.tar.gz) | Portable Tarball | `1.64 MB` |
+| **All Platforms** | [`SHA256SUMS.txt`](https://github.com/SusantiYanto/Orbitz/releases/download/v0.2.0/SHA256SUMS.txt) | SHA-256 Manifest | — |
 
 ---
 
 ## Installation & Usage Guide
 
 ### Windows 10 / 11
-1. **Installer (Recommended):** Run `Orbitz_0.1.0_windows-x64-setup.exe` *(or `.msi` / `x86` / `arm64`)* and follow the wizard.
-   - *Portable option:* Extract `Orbitz_0.1.0_windows-x64-portable.zip` anywhere and double-click `orbitz.exe`.
-2. Orbitz starts silently in the system tray and opens **Orbitz Studio** automatically on first launch.
-3. **Hold `Mouse4` or `Alt + Q`**, flick toward any slot, and release to launch!
-4. **Right-click** anywhere (or press **`Esc`**) while the wheel is open to cancel cleanly.
-5. **Left-click** the system tray icon to open **Orbitz Studio**; **right-click** for the custom HD theme & control popover.
+1. Run `Orbitz-Setup-v0.2.0-win64.exe` *(or extract `Orbitz-v0.2.0-win64-portable.zip` and run `orbitz.exe`)*.
+2. Orbitz launches in the tray and opens **Orbitz Studio** immediately on manual launch (at OS startup it stays silent via `--background`).
+3. Hold **`Mouse4`** or **`Alt + Q`**, flick toward any slot, and release (or confirm via Left/Right-Click in **Triggers**).
 
-### Linux (Ubuntu, Debian, Fedora, Arch, openSUSE, NixOS)
-- **Ubuntu / Debian / Mint:**
-  ```bash
-  sudo apt install ./Orbitz_0.1.0_amd64.deb
-  orbitz
-  ```
-- **Fedora / RHEL / openSUSE:**
-  ```bash
-  sudo dnf install ./Orbitz_0.1.0_x86_64.rpm
-  orbitz
-  ```
-- **Universal AppImage (any distro):**
-  ```bash
-  chmod +x Orbitz_0.1.0_linux-x86_64.AppImage
-  ./Orbitz_0.1.0_linux-x86_64.AppImage
-  ```
-- **Portable `.tar.gz`:**
-  ```bash
-  tar -xzf Orbitz_0.1.0_linux-x86_64.tar.gz
-  ./Orbitz_0.1.0_linux-x86_64/orbitz
-  ```
-- **X11 vs. Wayland:**
-  - On **X11**, global `Mouse4` & `Alt+Q` triggers work out of the box via XInput2.
-  - On **Wayland** (*Hyprland, Sway, KDE Plasma 6, River, Wayfire, Niri, GNOME*), Orbitz uses native **`zwlr_layer_shell_v1`** (or XWayland fallback on GNOME). Bind a compositor shortcut to `orbitz trigger` — see [docs/wayland-setup.md](docs/wayland-setup.md).
-  - If your desktop lacks `libayatana-appindicator3`, Orbitz still runs cleanly without a tray icon (`orbitz studio` opens the configurator anytime).
+### Linux (Ubuntu, Debian, Fedora, Arch, openSUSE)
+- **Debian / Ubuntu / Mint:** `sudo apt install ./orbitz_0.2.0_amd64.deb && orbitz`
+- **Fedora / RHEL / openSUSE:** `sudo dnf install ./orbitz-0.2.0-1.x86_64.rpm && orbitz`
+- **Universal AppImage:** `chmod +x Orbitz-v0.2.0-linux-x86_64.AppImage && ./Orbitz-v0.2.0-linux-x86_64.AppImage`
+- **Portable Tarball:** `tar -xzf Orbitz-v0.2.0-linux-x86_64.tar.gz && ./Orbitz-v0.2.0-linux-x86_64/orbitz`
+- **Wayland Shortcut:** Bind any compositor shortcut to `orbitz trigger` — see [docs/wayland-setup.md](docs/wayland-setup.md).
 
 ---
 
 ## CLI Subcommands
 
 ```bash
-orbitz                        # Start background daemon & system tray
+orbitz                        # Start daemon, system tray & open Orbitz Studio
+orbitz --background           # Start silently in system tray (OS login autostart)
 orbitz studio                 # Open Orbitz Studio visual configurator
-orbitz trigger                # Open radial wheel at cursor via local IPC (Wayland / scripts)
+orbitz trigger                # Open radial wheel at cursor via local IPC
 orbitz reload                 # Hot-reload orbitz.toml immediately
 orbitz bench                  # Run 1.0x / 1.5x / 2.0x CPU vector FPS benchmark
 orbitz quit                   # Gracefully stop the running daemon
@@ -183,18 +132,10 @@ orbitz quit                   # Gracefully stop the running daemon
 
 ## Security & Integrity Verification
 
-Orbitz is **100% offline**, collects **zero telemetry**, and uses per-user local IPC only (Windows Named Pipe `\\.\pipe\orbitz-ipc-<user>` / Unix socket with `0600` permissions — no listening TCP ports). See [SECURITY.md](SECURITY.md) for full details.
+Orbitz is **100% offline**, collects **zero telemetry**, and uses per-user local IPC only (Windows Named Pipe / `0600` Unix socket). See [SECURITY.md](SECURITY.md).
 
-Always verify your download against **`SHA256SUMS.txt`** from the Release page:
-
-- **Windows (PowerShell):**
-  ```powershell
-  Get-FileHash .\Orbitz_0.1.0_windows-x64-setup.exe -Algorithm SHA256
-  ```
-- **Linux:**
-  ```bash
-  sha256sum -c SHA256SUMS.txt --ignore-missing
-  ```
+- **Windows (PowerShell):** `Get-FileHash .\Orbitz-Setup-v0.2.0-win64.exe -Algorithm SHA256`
+- **Linux:** `sha256sum -c SHA256SUMS.txt --ignore-missing`
 
 ---
 
@@ -209,7 +150,7 @@ cargo test --workspace
 cargo build --release
 ```
 
-On **Linux**, install build headers first:
+On **Linux**, install system libraries first:
 ```bash
 sudo apt-get install -y pkg-config libasound2-dev libgtk-3-dev libayatana-appindicator3-dev
 ```

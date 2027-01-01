@@ -19,6 +19,7 @@ pub enum PlatformInputEvent {
     WheelTriggerReleased { cursor: Point2D },
     PointerMoved { cursor: Point2D },
     LeftClicked { cursor: Point2D },
+    RightClicked { cursor: Point2D },
     CancelPressed,
 }
 
@@ -34,6 +35,7 @@ pub struct HookConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PopupWindowEvent {
     HoverMoved { local_px_x: i32, local_px_y: i32 },
+    HoverLeft,
     LeftClicked { local_px_x: i32, local_px_y: i32 },
     Dismissed,
 }
@@ -42,6 +44,7 @@ pub enum PopupWindowEvent {
 pub trait PopupSurface {
     fn show_pixmap(&mut self, screen_x: i32, screen_y: i32, pixmap: &Pixmap);
     fn update_pixmap(&mut self, screen_x: i32, screen_y: i32, pixmap: &Pixmap);
+    fn set_pointer_cursor(&mut self, hand: bool);
     fn hide(&mut self);
     fn is_visible(&self) -> bool;
     fn poll_event(&mut self) -> Option<PopupWindowEvent>;
@@ -88,7 +91,7 @@ impl PlatformRuntime {
     }
 
     /// Updates lock-free hook state so mouse moves & clicks incur 0 overhead while idle,
-    /// and clicks are swallowed in Toggle mode while the wheel is open.
+    /// and clicks are swallowed while the wheel is actively capturing input.
     pub fn set_wheel_state(&self, active: bool, swallow_clicks: bool) {
         self.inner.set_wheel_state(active, swallow_clicks);
     }
@@ -126,8 +129,7 @@ impl PlatformRuntime {
         self.inner.trim_idle_memory();
     }
 
-    /// Sub-millisecond frame-pacing sleep used ONLY while actively animating (never touches
-    /// global timer resolution while idle; eliminates Windows 15.6ms sleep quantization -> 120+ FPS!).
+    /// Sub-millisecond frame-pacing sleep used ONLY while actively animating.
     pub fn sleep_high_res(&self, dur: std::time::Duration) {
         self.inner.sleep_high_res(dur);
     }
@@ -153,5 +155,89 @@ pub fn sync_start_at_login(enabled: bool) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         macos_impl::sync_start_at_login(enabled)
+    }
+}
+
+/// Checks whether OS auto-start is already registered (e.g. via the installer checkbox).
+pub fn is_start_at_login_enabled() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        windows_impl::is_start_at_login_enabled()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux_impl::is_start_at_login_enabled()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_impl::is_start_at_login_enabled()
+    }
+}
+
+/// Standalone OS hotkey chord synthesis (works both from daemon and from Orbitz Studio Test Run).
+pub fn send_hotkey_chord_standalone(keys: &[String]) {
+    #[cfg(target_os = "windows")]
+    windows_impl::send_hotkey_chord_standalone(keys);
+    #[cfg(target_os = "linux")]
+    linux_impl::send_hotkey_chord_standalone(keys);
+    #[cfg(target_os = "macos")]
+    macos_impl::send_hotkey_chord_standalone(keys);
+}
+
+/// Locks the user's workstation natively.
+pub fn lock_workstation() {
+    #[cfg(target_os = "windows")]
+    windows_impl::lock_workstation();
+    #[cfg(target_os = "linux")]
+    linux_impl::lock_workstation();
+    #[cfg(target_os = "macos")]
+    macos_impl::lock_workstation();
+}
+
+/// Reads plain UTF-8 text from the OS clipboard.
+pub fn read_clipboard_text() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        windows_impl::read_clipboard_text()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux_impl::read_clipboard_text()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_impl::read_clipboard_text()
+    }
+}
+
+/// Writes plain UTF-8 text to the OS clipboard.
+pub fn write_clipboard_text(text: &str) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        windows_impl::write_clipboard_text(text)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux_impl::write_clipboard_text(text)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_impl::write_clipboard_text(text)
+    }
+}
+
+/// Attempts to bring an already-open Orbitz Studio window to the foreground.
+pub fn focus_existing_studio_window() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        windows_impl::focus_existing_studio_window()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux_impl::focus_existing_studio_window()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    {
+        false
     }
 }

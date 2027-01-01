@@ -129,7 +129,9 @@ unsafe extern "C" {
 
 // CoreGraphics event type constants
 const CG_EVENT_LEFT_MOUSE_DOWN: u32 = 1;
+const CG_EVENT_LEFT_MOUSE_UP: u32 = 2;
 const CG_EVENT_RIGHT_MOUSE_DOWN: u32 = 3;
+const CG_EVENT_RIGHT_MOUSE_UP: u32 = 4;
 const CG_EVENT_MOUSE_MOVED: u32 = 5;
 const CG_EVENT_LEFT_MOUSE_DRAGGED: u32 = 6;
 const CG_EVENT_RIGHT_MOUSE_DRAGGED: u32 = 7;
@@ -171,6 +173,8 @@ struct TapContext {
     tx: Sender<PlatformInputEvent>,
     cfg: Arc<Mutex<HookConfig>>,
     wheel_active: Arc<AtomicBool>,
+    swallowed_lbtn: AtomicBool,
+    swallowed_rbtn: AtomicBool,
     tap_port: Mutex<usize>,
     active_trigger: Mutex<Option<ActiveTrigger>>,
 }
@@ -207,6 +211,8 @@ impl MacosRuntime {
             tx,
             cfg: Arc::clone(&shared_cfg),
             wheel_active: Arc::clone(&wheel_active),
+            swallowed_lbtn: AtomicBool::new(false),
+            swallowed_rbtn: AtomicBool::new(false),
             tap_port: Mutex::new(0),
             active_trigger: Mutex::new(None),
         });
@@ -567,7 +573,9 @@ fn match_mac_chord(spec: &TriggerSpec, flags: u64, token: &str) -> bool {
 fn run_event_tap_thread(ctx_addr: usize) {
     let ctx_ptr = ctx_addr as *mut TapContext;
     let mask: u64 = (1u64 << CG_EVENT_LEFT_MOUSE_DOWN)
+        | (1u64 << CG_EVENT_LEFT_MOUSE_UP)
         | (1u64 << CG_EVENT_RIGHT_MOUSE_DOWN)
+        | (1u64 << CG_EVENT_RIGHT_MOUSE_UP)
         | (1u64 << CG_EVENT_MOUSE_MOVED)
         | (1u64 << CG_EVENT_LEFT_MOUSE_DRAGGED)
         | (1u64 << CG_EVENT_RIGHT_MOUSE_DRAGGED)
@@ -655,15 +663,26 @@ unsafe extern "C" fn event_tap_callback(
                 let _ = ctx.tx.send(PlatformInputEvent::LeftClicked {
                     cursor: cg_point_to_physical_px(loc),
                 });
+                ctx.swallowed_lbtn.store(true, Ordering::Release);
+                return ptr::null_mut();
+            }
+        }
+        CG_EVENT_LEFT_MOUSE_UP => {
+            if ctx.swallowed_lbtn.swap(false, Ordering::AcqRel) {
                 return ptr::null_mut();
             }
         }
         CG_EVENT_RIGHT_MOUSE_DOWN => {
             if ctx.wheel_active.load(Ordering::Relaxed) {
-                if let Ok(mut active) = ctx.active_trigger.lock() {
-                    *active = None;
-                }
-                let _ = ctx.tx.send(PlatformInputEvent::CancelPressed);
+                let loc = unsafe { CGEventGetLocation(event) };
+                let cursor = cg_point_to_physical_px(loc);
+                let _ = ctx.tx.send(PlatformInputEvent::RightClicked { cursor });
+                ctx.swallowed_rbtn.store(true, Ordering::Release);
+                return ptr::null_mut();
+            }
+        }
+        CG_EVENT_RIGHT_MOUSE_UP => {
+            if ctx.swallowed_rbtn.swap(false, Ordering::AcqRel) {
                 return ptr::null_mut();
             }
         }
@@ -963,12 +982,53 @@ struct NoopPopupSurface;
 impl PopupSurface for NoopPopupSurface {
     fn show_pixmap(&mut self, _screen_x: i32, _screen_y: i32, _pixmap: &Pixmap) {}
     fn update_pixmap(&mut self, _screen_x: i32, _screen_y: i32, _pixmap: &Pixmap) {}
+    fn set_pointer_cursor(&mut self, _hand: bool) {}
     fn hide(&mut self) {}
     fn is_visible(&self) -> bool {
         false
     }
     fn poll_event(&mut self) -> Option<PopupWindowEvent> {
         None
+    }
+}
+
+pub(crate) fn send_hotkey_chord_standalone(keys: &[String]) {
+    send_cg_hotkey_chord(keys);
+}
+
+pub(crate) fn lock_workstation() {
+    let _ = std::process::Command::new("pmset")
+        .arg("displaysleepnow")
+        .spawn();
+}
+
+pub(crate) fn read_clipboard_text() -> Option<String> {
+    let out = std::process::Command::new("pbpaste").output().ok()?;
+    let s = String::from_utf8_lossy(&out.stdout).to_string();
+    if s.is_empty() { None } else { Some(s) }
+}
+
+pub(crate) fn write_clipboard_text(text: &str) -> bool {
+    use std::io::Write;
+    if let Ok(mut child) = std::process::Command::new("pbcopy")
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+    {
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(text.as_bytes());
+        }
+        return child.wait().map(|s| s.success()).unwrap_or(false);
+    }
+    false
+}
+
+pub(crate) fn is_start_at_login_enabled() -> bool {
+    if let Ok(home) = std::env::var("HOME") {
+        std::path::PathBuf::from(home)
+            .join("Library/LaunchAgents/dev.orbitz.app.plist")
+            .exists()
+    } else {
+        false
     }
 }
 
@@ -994,6 +1054,7 @@ pub(crate) fn sync_start_at_login(enabled: bool) -> Result<(), String> {
     <key>ProgramArguments</key>
     <array>
         <string>{escaped}</string>
+        <string>--background</string>
     </array>
     <key>RunAtLoad</key>
     <true/>

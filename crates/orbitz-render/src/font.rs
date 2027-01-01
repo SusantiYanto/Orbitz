@@ -13,15 +13,10 @@ pub enum TextAlign {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FontFace {
-    /// Clean modern geometric/humanist bold sans (static crafted TTF — never thin variable fonts!)
     Display,
-    /// Calm readable semibold UI sans for controls and titles
     UiBold,
-    /// Clean regular sans for quiet secondary descriptions
     UiRegular,
-    /// Technical monospace bold for shortcuts, degrees, and telemetry badges
     Mono,
-    /// Dynamic bold-italic for Solar-Ink (Persona 5 / ZZZ aesthetic)
     KineticItalic,
 }
 
@@ -30,11 +25,70 @@ static FONT_UI_BOLD: OnceLock<Option<fontdue::Font>> = OnceLock::new();
 static FONT_UI_REGULAR: OnceLock<Option<fontdue::Font>> = OnceLock::new();
 static FONT_MONO: OnceLock<Option<fontdue::Font>> = OnceLock::new();
 static FONT_KINETIC: OnceLock<Option<fontdue::Font>> = OnceLock::new();
+#[derive(Clone, Copy)]
+#[allow(dead_code)]
+enum FallbackScript {
+    Symbol,
+    Hangul,
+    Cjk,
+    Emoji,
+    Any,
+}
+
+impl FallbackScript {
+    #[inline]
+    fn matches(self, ch: char) -> bool {
+        let u = ch as u32;
+        match self {
+            Self::Symbol => (0x2000..=0x2EFF).contains(&u) || u >= 0x1F000,
+            Self::Hangul => {
+                (0x1100..=0x11FF).contains(&u)
+                    || (0x3130..=0x318F).contains(&u)
+                    || (0xAC00..=0xD7AF).contains(&u)
+            }
+            Self::Cjk => {
+                (0x2E80..=0x9FFF).contains(&u)
+                    || (0xF900..=0xFAFF).contains(&u)
+                    || (0xFF00..=0xFFEF).contains(&u)
+            }
+            Self::Emoji => (0x2600..=0x27BF).contains(&u) || u >= 0x1F000,
+            Self::Any => true,
+        }
+    }
+}
+
+/// Per-slot lazy fallback fonts gated by Unicode script: each font file is read from disk
+/// ONLY when an actual character of that script is rendered (keeps Studio/Daemon RAM tiny!).
+#[cfg(target_os = "windows")]
+const FALLBACK_CANDIDATES: [(&str, FallbackScript); 6] = [
+    (r"C:\Windows\Fonts\seguisym.ttf", FallbackScript::Symbol),
+    (r"C:\Windows\Fonts\malgun.ttf", FallbackScript::Hangul),
+    (r"C:\Windows\Fonts\YuGothM.ttc", FallbackScript::Cjk),
+    (r"C:\Windows\Fonts\meiryo.ttc", FallbackScript::Cjk),
+    (r"C:\Windows\Fonts\msyh.ttc", FallbackScript::Cjk),
+    (r"C:\Windows\Fonts\seguiemj.ttf", FallbackScript::Emoji),
+];
+#[cfg(target_os = "macos")]
+const FALLBACK_CANDIDATES: [(&str, FallbackScript); 3] = [
+    ("/System/Library/Fonts/Apple Symbols.ttf", FallbackScript::Symbol),
+    ("/System/Library/Fonts/Hiragino Sans GB.ttc", FallbackScript::Cjk),
+    ("/System/Library/Fonts/Supplemental/Arial Unicode.ttf", FallbackScript::Any),
+];
+#[cfg(target_os = "linux")]
+const FALLBACK_CANDIDATES: [(&str, FallbackScript); 4] = [
+    ("/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf", FallbackScript::Symbol),
+    ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", FallbackScript::Cjk),
+    ("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", FallbackScript::Cjk),
+    ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", FallbackScript::Any),
+];
+
+static FALLBACK_SLOTS: OnceLock<Vec<OnceLock<Option<fontdue::Font>>>> = OnceLock::new();
 static GLYPH_CACHE: OnceLock<Mutex<HashMap<GlyphKey, CachedGlyph>>> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct GlyphKey {
     face: FontFace,
+    fallback_idx: u8, // 0 = primary, 1.. = fallback font index + 1
     ch: char,
     px_x4: u16,
 }
@@ -44,8 +98,6 @@ struct CachedGlyph {
     bitmap: Vec<u8>,
 }
 
-/// Exact sRGB gamma-compensated coverage curve (exponent ~0.78) for crisp DirectWrite-like
-/// font stems on both dark and light surfaces without mushy thin gray edges.
 static GAMMA_LUT: OnceLock<[u8; 256]> = OnceLock::new();
 
 fn coverage_lut() -> &'static [u8; 256] {
@@ -53,7 +105,6 @@ fn coverage_lut() -> &'static [u8; 256] {
         let mut lut = [0u8; 256];
         for (i, slot) in lut.iter_mut().enumerate() {
             let n = i as f32 / 255.0;
-            // Subtle stem contrast curve: keeps antialiasing silky while eliminating fuzzy thin gray stems.
             let boosted = n.powf(0.76);
             *slot = (boosted * 255.0).round().clamp(0.0, 255.0) as u8;
         }
@@ -76,6 +127,17 @@ fn load_first_font(candidates: &[&str]) -> Option<fontdue::Font> {
         }
     }
     None
+}
+
+fn get_fallback_font_slot(idx: usize) -> Option<&'static fontdue::Font> {
+    let slots = FALLBACK_SLOTS.get_or_init(|| {
+        (0..FALLBACK_CANDIDATES.len())
+            .map(|_| OnceLock::new())
+            .collect()
+    });
+    let slot = slots.get(idx)?;
+    slot.get_or_init(|| load_first_font(&[FALLBACK_CANDIDATES[idx].0]))
+        .as_ref()
 }
 
 #[cfg(target_os = "linux")]
@@ -265,7 +327,6 @@ fn load_kinetic_font() -> &'static Option<fontdue::Font> {
     })
 }
 
-/// Lazily loads ONLY the exact requested TTF face so idle/daemon RAM never pays for unused fonts!
 fn select_font(face: FontFace) -> Option<&'static fontdue::Font> {
     match face {
         FontFace::Display => load_display_font().as_ref().or_else(|| load_ui_bold_font().as_ref()),
@@ -276,22 +337,43 @@ fn select_font(face: FontFace) -> Option<&'static fontdue::Font> {
     }
 }
 
-fn cache() -> &'static Mutex<HashMap<GlyphKey, CachedGlyph>> {
-    GLYPH_CACHE.get_or_init(|| Mutex::new(HashMap::with_capacity(128)))
+/// Resolves the best font for character `ch`, loading script-matched fallback slots lazily
+/// ONLY when earlier fonts lack the glyph (zero RAM/CPU overhead for unused CJK/emoji fonts!).
+#[inline]
+fn resolve_font_for_char(primary: &'static fontdue::Font, ch: char) -> (&'static fontdue::Font, u8) {
+    if ch.is_ascii() || primary.lookup_glyph_index(ch) != 0 {
+        return (primary, 0);
+    }
+    for (idx, &(_, script)) in FALLBACK_CANDIDATES.iter().enumerate() {
+        if !script.matches(ch) {
+            continue;
+        }
+        if let Some(fb) = get_fallback_font_slot(idx)
+            && fb.lookup_glyph_index(ch) != 0
+        {
+            return (fb, (idx + 1).min(255) as u8);
+        }
+    }
+    (primary, 0)
 }
 
-/// Measures text width using the real filled font (with optional extra letter tracking).
+fn cache() -> &'static Mutex<HashMap<GlyphKey, CachedGlyph>> {
+    GLYPH_CACHE.get_or_init(|| Mutex::new(HashMap::with_capacity(256)))
+}
+
+/// Measures text width using the real filled font (with fallback fonts & optional extra tracking).
 pub fn measure_text_styled(text: &str, px: f32, face: FontFace, tracking: f32) -> f32 {
     if text.is_empty() || px <= 0.5 {
         return 0.0;
     }
-    let Some(font) = select_font(face) else {
+    let Some(primary) = select_font(face) else {
         return measure_fallback(text, px * 0.72);
     };
     let quant_px = (px * 4.0).round().clamp(4.0, 2000.0) * 0.25;
     let mut w = 0.0_f32;
     let mut count = 0usize;
     for ch in text.chars() {
+        let (font, _) = resolve_font_for_char(primary, ch);
         let m = font.metrics(ch, quant_px);
         w += m.advance_width;
         count += 1;
@@ -302,8 +384,44 @@ pub fn measure_text_styled(text: &str, px: f32, face: FontFace, tracking: f32) -
     w
 }
 
-/// Draws crisp anti-aliased **filled** typography using `fontdue` + pre-cached glyph alpha masks
-/// with gamma-compensated stem contrast and integer physical-pixel snapping.
+/// Truncates `text` cleanly by ACTUAL measured pixel width, appending `…` if needed,
+/// guaranteeing text NEVER overflows slices, pills, or cards regardless of character widths!
+pub fn fit_text_to_width(
+    text: &str,
+    max_width_px: f32,
+    px: f32,
+    face: FontFace,
+    tracking: f32,
+) -> String {
+    if text.is_empty() || max_width_px <= 1.0 {
+        return String::new();
+    }
+    if measure_text_styled(text, px, face, tracking) <= max_width_px {
+        return text.to_string();
+    }
+    let ellipsis = "…";
+    let ell_w = measure_text_styled(ellipsis, px, face, tracking);
+    if ell_w >= max_width_px {
+        return String::new();
+    }
+    let budget = max_width_px - ell_w;
+    let mut out = String::new();
+    for ch in text.chars() {
+        let mut cand = out.clone();
+        cand.push(ch);
+        if measure_text_styled(&cand, px, face, tracking) > budget {
+            break;
+        }
+        out = cand;
+    }
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    out.push('…');
+    out
+}
+
+/// Draws crisp anti-aliased **filled** typography using `fontdue` + pre-cached glyph alpha masks.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_text_styled(
     pixmap: &mut Pixmap,
@@ -316,10 +434,38 @@ pub fn draw_text_styled(
     face: FontFace,
     tracking: f32,
 ) {
+    draw_text_clipped(
+        pixmap,
+        text,
+        x,
+        y_center,
+        px,
+        color,
+        align,
+        face,
+        tracking,
+        None,
+    );
+}
+
+/// Draws crisp anti-aliased typography clipped strictly to an optional horizontal `[clip_min_x, clip_max_x]` range.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_text_clipped(
+    pixmap: &mut Pixmap,
+    text: &str,
+    x: f32,
+    y_center: f32,
+    px: f32,
+    color: ColorRgba,
+    align: TextAlign,
+    face: FontFace,
+    tracking: f32,
+    clip_x: Option<(f32, f32)>,
+) {
     if text.is_empty() || px <= 0.5 || color.a == 0 {
         return;
     }
-    let Some(font) = select_font(face) else {
+    let Some(primary) = select_font(face) else {
         draw_fallback_vector(
             pixmap,
             text,
@@ -340,25 +486,38 @@ pub fn draw_text_styled(
         TextAlign::Right => (x - total_w).round(),
     };
 
-    // Vertical optical centering based on capital 'H' metric so labels sit dead-center inside pills & cards!
     let px_x4 = (px * 4.0).round().clamp(4.0, 2000.0) as u16;
     let quant_px = px_x4 as f32 * 0.25;
-    let cap_h = font.metrics('H', quant_px).height as f32;
+    let cap_h = primary.metrics('H', quant_px).height as f32;
     let baseline_y = (y_center + cap_h * 0.48).round();
 
     let pw = pixmap.width() as i32;
     let ph = pixmap.height() as i32;
+    let (min_dx, max_dx) = match clip_x {
+        Some((lo, hi)) => ((lo.floor() as i32).max(0), (hi.ceil() as i32).min(pw)),
+        None => (0, pw),
+    };
+    if min_dx >= max_dx {
+        return;
+    }
+
     let dst = pixmap.data_mut();
     let color_a = color.a as u32;
     let lut = coverage_lut();
 
     let mut guard = cache().lock().unwrap_or_else(|e| e.into_inner());
-    if guard.len() > 1024 {
+    if guard.len() > 4096 {
         guard.clear();
     }
 
     for ch in text.chars() {
-        let key = GlyphKey { face, ch, px_x4 };
+        let (font, fb_idx) = resolve_font_for_char(primary, ch);
+        let key = GlyphKey {
+            face,
+            fallback_idx: fb_idx,
+            ch,
+            px_x4,
+        };
         let entry = guard.entry(key).or_insert_with(|| {
             let (metrics, bitmap) = font.rasterize(ch, quant_px);
             CachedGlyph { metrics, bitmap }
@@ -371,46 +530,46 @@ pub fn draw_text_styled(
             let gw = m.width as i32;
             let gh = m.height as i32;
 
-            for row in 0..gh {
-                let dy = gy0 + row;
-                if dy < 0 || dy >= ph {
-                    continue;
-                }
-                let row_off = (row * gw) as usize;
-                for col in 0..gw {
-                    let dx = gx0 + col;
-                    if dx < 0 || dx >= pw {
+            if gx0 + gw > min_dx && gx0 < max_dx {
+                for row in 0..gh {
+                    let dy = gy0 + row;
+                    if dy < 0 || dy >= ph {
                         continue;
                     }
-                    let raw_cov = entry.bitmap[row_off + col as usize];
-                    if raw_cov == 0 {
-                        continue;
-                    }
-                    let cov = lut[raw_cov as usize] as u32;
-                    let sa = if color_a == 255 {
-                        cov
-                    } else {
-                        (cov * color_a + 127) / 255
-                    };
-                    if sa == 0 {
-                        continue;
-                    }
-                    let di = ((dy * pw + dx) * 4) as usize;
-                    // Exact division-free premultiplied source-over blend (`div255(x) == (x + 1 + (x >> 8)) >> 8`)
-                    let sr = div255(color.r as u32 * sa);
-                    let sg = div255(color.g as u32 * sa);
-                    let sb = div255(color.b as u32 * sa);
-                    if sa == 255 {
-                        dst[di] = sr as u8;
-                        dst[di + 1] = sg as u8;
-                        dst[di + 2] = sb as u8;
-                        dst[di + 3] = 255;
-                    } else {
-                        let inv = 255 - sa;
-                        dst[di] = (sr + div255(dst[di] as u32 * inv)).min(255) as u8;
-                        dst[di + 1] = (sg + div255(dst[di + 1] as u32 * inv)).min(255) as u8;
-                        dst[di + 2] = (sb + div255(dst[di + 2] as u32 * inv)).min(255) as u8;
-                        dst[di + 3] = (sa + div255(dst[di + 3] as u32 * inv)).min(255) as u8;
+                    let row_off = (row * gw) as usize;
+                    let col_start = (min_dx - gx0).max(0);
+                    let col_end = (max_dx - gx0).min(gw);
+                    for col in col_start..col_end {
+                        let dx = gx0 + col;
+                        let raw_cov = entry.bitmap[row_off + col as usize];
+                        if raw_cov == 0 {
+                            continue;
+                        }
+                        let cov = lut[raw_cov as usize] as u32;
+                        let sa = if color_a == 255 {
+                            cov
+                        } else {
+                            (cov * color_a + 127) / 255
+                        };
+                        if sa == 0 {
+                            continue;
+                        }
+                        let di = ((dy * pw + dx) * 4) as usize;
+                        let sr = div255(color.r as u32 * sa);
+                        let sg = div255(color.g as u32 * sa);
+                        let sb = div255(color.b as u32 * sa);
+                        if sa == 255 {
+                            dst[di] = sr as u8;
+                            dst[di + 1] = sg as u8;
+                            dst[di + 2] = sb as u8;
+                            dst[di + 3] = 255;
+                        } else {
+                            let inv = 255 - sa;
+                            dst[di] = (sr + div255(dst[di] as u32 * inv)).min(255) as u8;
+                            dst[di + 1] = (sg + div255(dst[di + 1] as u32 * inv)).min(255) as u8;
+                            dst[di + 2] = (sb + div255(dst[di + 2] as u32 * inv)).min(255) as u8;
+                            dst[di + 3] = (sa + div255(dst[di + 3] as u32 * inv)).min(255) as u8;
+                        }
                     }
                 }
             }
@@ -424,8 +583,6 @@ fn div255(x: u32) -> u32 {
     let t = x + 128;
     (t + (t >> 8)) >> 8
 }
-
-// --- Minimal fallback vector renderer (used only on headless OS containers without TTF fonts) ---
 
 fn measure_fallback(text: &str, height: f32) -> f32 {
     let count = text.chars().count();

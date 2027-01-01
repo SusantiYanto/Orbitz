@@ -7,9 +7,11 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
+use std::time::Duration;
 use tiny_skia::Pixmap;
 use windows::Win32::Foundation::{
-    COLORREF, CloseHandle, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM,
+    COLORREF, CloseHandle, HANDLE, HGLOBAL, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE,
+    WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
@@ -18,12 +20,19 @@ use windows::Win32::Graphics::Gdi::{
     MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, ReleaseDC, SelectObject,
 };
 use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Memory::{SETPROCESSWORKINGSETSIZEEX_FLAGS, SetProcessWorkingSetSizeEx};
-use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW, RegOpenKeyExW,
-    RegSetValueExW,
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
 };
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock, SETPROCESSWORKINGSETSIZEEX_FLAGS,
+    SetProcessWorkingSetSizeEx,
+};
+use windows::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW,
+    RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+};
+use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::System::Threading::{
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, GetCurrentProcess, INFINITE,
     SetWaitableTimer, WaitForSingleObject,
@@ -34,38 +43,58 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
-    KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LMENU,
-    VK_LSHIFT, VK_LWIN, VK_MBUTTON, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
-    VK_XBUTTON1, VK_XBUTTON2,
+    KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, TME_LEAVE, TRACKMOUSEEVENT,
+    TrackMouseEvent, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LMENU, VK_LSHIFT,
+    VK_LWIN, VK_MBUTTON, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU,
+    VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_VOLUME_DOWN, VK_VOLUME_MUTE,
+    VK_VOLUME_UP, VK_XBUTTON1, VK_XBUTTON2,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
-    GetMessageW, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT,
-    PM_REMOVE, PeekMessageW, RegisterClassW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE,
-    SetForegroundWindow, SetWindowsHookExW, ShowWindow, TranslateMessage, ULW_ALPHA,
-    UpdateLayeredWindow, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_ACTIVATE, WM_KEYDOWN, WM_KEYUP,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN,
-    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW,
+    GetCursorPos, GetMessageW, HHOOK, IDC_ARROW, IDC_HAND, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
+    LLMHF_INJECTED, LoadCursorW, MSG, MSLLHOOKSTRUCT, PM_REMOVE, PeekMessageW, RegisterClassW,
+    SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SetCursor, SetForegroundWindow,
+    SetWindowsHookExW, ShowWindow, TranslateMessage, ULW_ALPHA, UpdateLayeredWindow,
+    WH_KEYBOARD_LL, WH_MOUSE_LL, WM_ACTIVATE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
+
+const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
+
+const MOD_CTRL: u8 = 1 << 0;
+const MOD_ALT: u8 = 1 << 1;
+const MOD_SHIFT: u8 = 1 << 2;
+const MOD_META: u8 = 1 << 3;
 
 struct HookSharedState {
     tx: Sender<PlatformInputEvent>,
     cfg: HookConfig,
     wheel_trigger_held: bool,
-    held_mouse_vk: Option<VIRTUAL_KEY>,
     held_kbd_vk: Option<u32>,
-    held_kbd_has_mod: bool,
+    held_kbd_mods: u8,
+    /// Continues swallowing key-repeat & key-up of the chord's trigger key even if the user
+    /// releases the modifier (`Alt`/`Ctrl`) or cancels (`Esc`/`Right-Click`) before lifting the key!
+    swallow_kbd_vk_until_up: Option<u32>,
 }
 
 static HOOK_STATE: OnceLock<Mutex<HookSharedState>> = OnceLock::new();
 static OVERLAY_CLASS_REGISTERED: OnceLock<()> = OnceLock::new();
 static POPUP_CLASS_REGISTERED: OnceLock<()> = OnceLock::new();
 static POPUP_TX: OnceLock<Mutex<Option<Sender<PopupWindowEvent>>>> = OnceLock::new();
+static POPUP_HAND_CURSOR: AtomicBool = AtomicBool::new(false);
+static POPUP_TRACKING_LEAVE: AtomicBool = AtomicBool::new(false);
+static POPUP_LBTN_DOWN_INSIDE: AtomicBool = AtomicBool::new(false);
+
 /// Lock-free hot-path guards: while false, `WM_MOUSEMOVE` & normal clicks touch ZERO locks/channels!
 static WHEEL_ACTIVE: AtomicBool = AtomicBool::new(false);
 static SWALLOW_CLICKS: AtomicBool = AtomicBool::new(false);
+/// Paired DOWN/UP click-swallow latches so `WM_RBUTTONUP` NEVER leaks OS context menus on cancel
+/// and `WM_LBUTTONUP` NEVER leaks orphaned releases to background apps!
+static SWALLOWED_LBTN: AtomicBool = AtomicBool::new(false);
+static SWALLOWED_RBTN: AtomicBool = AtomicBool::new(false);
 
 pub struct WindowsRuntime {
     hi_res_timer: Option<HANDLE>,
@@ -83,31 +112,29 @@ impl WindowsRuntime {
                 guard.tx = tx;
                 guard.cfg = hook_cfg;
                 guard.wheel_trigger_held = false;
-                guard.held_mouse_vk = None;
                 guard.held_kbd_vk = None;
-                guard.held_kbd_has_mod = false;
+                guard.held_kbd_mods = 0;
+                guard.swallow_kbd_vk_until_up = None;
             }
         } else {
             let _ = HOOK_STATE.set(Mutex::new(HookSharedState {
                 tx,
                 cfg: hook_cfg,
                 wheel_trigger_held: false,
-                held_mouse_vk: None,
                 held_kbd_vk: None,
-                held_kbd_has_mod: false,
+                held_kbd_mods: 0,
+                swallow_kbd_vk_until_up: None,
             }));
             spawn_hook_thread();
         }
 
         register_overlay_class()?;
-        // High-resolution waitable timer (Win10 1803+/Win11): 0.5ms accurate frame pacing
-        // without changing global system timer resolution or draining battery when idle!
         let hi_res_timer = unsafe {
             CreateWaitableTimerExW(
                 None,
                 PCWSTR::null(),
                 CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-                0x001F_0003, // TIMER_ALL_ACCESS
+                0x001F_0003,
             )
             .ok()
         };
@@ -121,9 +148,9 @@ impl WindowsRuntime {
             let paused = cfg.paused;
             guard.cfg = cfg;
             guard.wheel_trigger_held = false;
-            guard.held_mouse_vk = None;
             guard.held_kbd_vk = None;
-            guard.held_kbd_has_mod = false;
+            guard.held_kbd_mods = 0;
+            guard.swallow_kbd_vk_until_up = None;
             if paused {
                 WHEEL_ACTIVE.store(false, Ordering::Relaxed);
                 SWALLOW_CLICKS.store(false, Ordering::Relaxed);
@@ -172,22 +199,7 @@ impl WindowsRuntime {
     }
 
     pub fn send_hotkey_chord(&self, keys: &[String]) {
-        let owned = keys.to_vec();
-        thread::spawn(move || {
-            let needs_alt = owned
-                .iter()
-                .any(|k| matches!(k.trim().to_ascii_lowercase().as_str(), "alt" | "option"));
-            if !needs_alt {
-                // Wait briefly for Alt (from `Alt+Q` trigger) to lift so `Win+Shift+S` & `Win+.` fire cleanly!
-                for _ in 0..20 {
-                    if !is_vk_down(VK_MENU) {
-                        break;
-                    }
-                    thread::sleep(std::time::Duration::from_millis(10));
-                }
-            }
-            send_key_chord_win32(&owned);
-        });
+        send_hotkey_chord_standalone(keys);
     }
 
     pub fn trim_idle_memory(&self) {
@@ -201,7 +213,7 @@ impl WindowsRuntime {
         }
     }
 
-    pub fn sleep_high_res(&self, dur: std::time::Duration) {
+    pub fn sleep_high_res(&self, dur: Duration) {
         if dur.is_zero() {
             return;
         }
@@ -226,6 +238,35 @@ impl Drop for WindowsRuntime {
             }
         }
     }
+}
+
+pub(crate) fn send_hotkey_chord_standalone(keys: &[String]) {
+    let owned = keys.to_vec();
+    thread::spawn(move || {
+        // Wait for ANY physical modifier key NOT part of the target chord to lift first!
+        // Fixes e.g. `Ctrl+Space` trigger -> `Win+Shift+S` hotkey firing as `Ctrl+Win+Shift+S`.
+        let lower: Vec<String> = owned.iter().map(|k| k.trim().to_ascii_lowercase()).collect();
+        let needs_ctrl = lower.iter().any(|k| matches!(k.as_str(), "ctrl" | "control"));
+        let needs_alt = lower
+            .iter()
+            .any(|k| matches!(k.as_str(), "alt" | "option" | "opt"));
+        let needs_shift = lower.iter().any(|k| k == "shift");
+        let needs_win = lower
+            .iter()
+            .any(|k| matches!(k.as_str(), "win" | "meta" | "super" | "cmd"));
+
+        for _ in 0..24 {
+            let conflict = (!needs_ctrl && is_vk_down(VK_CONTROL))
+                || (!needs_alt && is_vk_down(VK_MENU))
+                || (!needs_shift && is_vk_down(VK_SHIFT))
+                || (!needs_win && is_win_down());
+            if !conflict {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        send_key_chord_win32(&owned);
+    });
 }
 
 fn spawn_hook_thread() {
@@ -315,7 +356,7 @@ fn is_mouse_trigger_match(
             WM_MBUTTONUP => Some((false, VK_MBUTTON)),
             _ => None,
         },
-        TriggerSpec::KeyChord { .. } => None,
+        TriggerSpec::None | TriggerSpec::KeyChord { .. } => None,
     }
 }
 
@@ -326,11 +367,26 @@ unsafe extern "system" fn low_level_mouse_proc(
 ) -> LRESULT {
     if code >= 0 {
         let msg = wparam.0 as u32;
+
+        // Always swallow the matching BUTTONUP of a previously swallowed BUTTONDOWN,
+        // even if the wheel has already closed! Eliminates phantom Windows context menus & stray releases.
+        if msg == WM_LBUTTONUP && SWALLOWED_LBTN.swap(false, Ordering::AcqRel) {
+            return LRESULT(1);
+        }
+        if msg == WM_RBUTTONUP && SWALLOWED_RBTN.swap(false, Ordering::AcqRel) {
+            return LRESULT(1);
+        }
+
         let active = WHEEL_ACTIVE.load(Ordering::Relaxed);
 
         // Ultra-fast idle short-circuit: on 1000Hz–8000Hz gaming mice, normal cursor motion
         // and left/right clicks bypass ALL mutexes and channels completely!
-        if !active && matches!(msg, WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_RBUTTONDOWN) {
+        if !active
+            && matches!(
+                msg,
+                WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONUP
+            )
+        {
             return unsafe { CallNextHookEx(HHOOK::default(), code, wparam, lparam) };
         }
 
@@ -344,40 +400,31 @@ unsafe extern "system" fn low_level_mouse_proc(
             && let Ok(mut guard) = lock.try_lock()
             && !guard.cfg.paused
         {
-            // Self-heal if Windows dropped a mouse-up over an elevated (Admin/UAC) window!
-            if guard.wheel_trigger_held
-                && let Some(held_vk) = guard.held_mouse_vk
-                && !is_vk_down(held_vk)
-            {
-                guard.wheel_trigger_held = false;
-                guard.held_mouse_vk = None;
-                let _ = guard
-                    .tx
-                    .try_send(PlatformInputEvent::WheelTriggerReleased { cursor });
-            }
-
+            // NOTE: Never poll `GetAsyncKeyState` on a swallowed trigger button!
+            // Returning `LRESULT(1)` from WH_MOUSE_LL prevents Windows from setting the
+            // async key-down bit, so polling it would falsely fire `Released` on the first
+            // mouse move! We track button hold strictly via paired DOWN/UP hook events.
             let trigger_match =
                 is_mouse_trigger_match(&guard.cfg.primary_trigger, msg, info.mouseData).or_else(
                     || is_mouse_trigger_match(&guard.cfg.fallback_trigger, msg, info.mouseData),
                 );
 
-            if let Some((pressed, btn_vk)) = trigger_match {
+            if let Some((pressed, _btn_vk)) = trigger_match {
                 if pressed && !guard.wheel_trigger_held {
                     guard.wheel_trigger_held = true;
-                    guard.held_mouse_vk = Some(btn_vk);
+                    guard.held_kbd_vk = None;
+                    guard.held_kbd_mods = 0;
                     WHEEL_ACTIVE.store(true, Ordering::Relaxed);
                     let monitor = monitor_rect_from_point(cursor);
                     let _ = guard
                         .tx
                         .try_send(PlatformInputEvent::WheelTriggerPressed { cursor, monitor });
-                } else if !pressed && guard.wheel_trigger_held {
+                } else if !pressed && guard.wheel_trigger_held && guard.held_kbd_vk.is_none() {
                     guard.wheel_trigger_held = false;
-                    guard.held_mouse_vk = None;
                     let _ = guard
                         .tx
                         .try_send(PlatformInputEvent::WheelTriggerReleased { cursor });
                 }
-                // Swallow Mouse4/Mouse5 when bound to Orbitz so browsers don't navigate Back/Forward!
                 return LRESULT(1);
             }
 
@@ -393,16 +440,16 @@ unsafe extern "system" fn low_level_mouse_proc(
                             .tx
                             .try_send(PlatformInputEvent::LeftClicked { cursor });
                         if active || SWALLOW_CLICKS.load(Ordering::Relaxed) {
+                            SWALLOWED_LBTN.store(true, Ordering::Release);
                             return LRESULT(1);
                         }
                     }
                     WM_RBUTTONDOWN => {
-                        guard.wheel_trigger_held = false;
-                        guard.held_mouse_vk = None;
-                        guard.held_kbd_vk = None;
-                        guard.held_kbd_has_mod = false;
-                        let _ = guard.tx.try_send(PlatformInputEvent::CancelPressed);
+                        let _ = guard
+                            .tx
+                            .try_send(PlatformInputEvent::RightClicked { cursor });
                         if active || SWALLOW_CLICKS.load(Ordering::Relaxed) {
+                            SWALLOWED_RBTN.store(true, Ordering::Release);
                             return LRESULT(1);
                         }
                     }
@@ -422,24 +469,46 @@ fn is_win_down() -> bool {
     is_vk_down(VK_LWIN) || is_vk_down(VK_RWIN)
 }
 
-fn is_modifier_vk(vk_code: u32) -> bool {
-    matches!(
-        VIRTUAL_KEY(vk_code as u16),
-        VK_MENU
-            | VK_LMENU
-            | VK_RMENU
-            | VK_CONTROL
-            | VK_LCONTROL
-            | VK_RCONTROL
-            | VK_SHIFT
-            | VK_LSHIFT
-            | VK_RSHIFT
-            | VK_LWIN
-            | VK_RWIN
-    )
+fn modifier_bit_for_vk(vk_code: u32) -> u8 {
+    match VIRTUAL_KEY(vk_code as u16) {
+        VK_CONTROL | VK_LCONTROL | VK_RCONTROL => MOD_CTRL,
+        VK_MENU | VK_LMENU | VK_RMENU => MOD_ALT,
+        VK_SHIFT | VK_LSHIFT | VK_RSHIFT => MOD_SHIFT,
+        VK_LWIN | VK_RWIN => MOD_META,
+        _ => 0,
+    }
 }
 
-fn key_chord_matches(spec: &TriggerSpec, vk_code: u32) -> Option<bool> {
+/// Injects a harmless unassigned key (0xE8, standard AutoHotkey/PowerToys MenuMaskKey)
+/// so releasing `Alt` after an `Alt+Q` trigger NEVER activates the foreground window's menu bar!
+fn inject_alt_menu_mask() {
+    let inputs = [
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(0xE8),
+                    ..Default::default()
+                },
+            },
+        },
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(0xE8),
+                    dwFlags: KEYEVENTF_KEYUP,
+                    ..Default::default()
+                },
+            },
+        },
+    ];
+    unsafe {
+        let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+fn key_chord_matches(spec: &TriggerSpec, vk_code: u32) -> Option<(u8, bool)> {
     let TriggerSpec::KeyChord {
         ctrl,
         alt,
@@ -459,7 +528,20 @@ fn key_chord_matches(spec: &TriggerSpec, vk_code: u32) -> Option<bool> {
         && is_vk_down(VK_SHIFT) == *shift
         && is_win_down() == *meta
     {
-        Some(*ctrl || *alt || *shift || *meta)
+        let mut mask = 0u8;
+        if *ctrl {
+            mask |= MOD_CTRL;
+        }
+        if *alt {
+            mask |= MOD_ALT;
+        }
+        if *shift {
+            mask |= MOD_SHIFT;
+        }
+        if *meta {
+            mask |= MOD_META;
+        }
+        Some((mask, *alt))
     } else {
         None
     }
@@ -472,7 +554,6 @@ unsafe extern "system" fn low_level_kbd_proc(
 ) -> LRESULT {
     if code >= 0 {
         let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
-        // Ignore synthetic/injected keystrokes (e.g., Orbitz's own `SendInput` hotkey chords!)
         if (info.flags.0 & LLKHF_INJECTED.0) != 0 {
             return unsafe { CallNextHookEx(HHOOK::default(), code, wparam, lparam) };
         }
@@ -484,44 +565,52 @@ unsafe extern "system" fn low_level_kbd_proc(
             && let Ok(mut guard) = lock.try_lock()
             && !guard.cfg.paused
         {
+            // Swallow residual key-repeat / key-up of trigger key after modifier lift or cancel!
+            if let Some(sw_vk) = guard.swallow_kbd_vk_until_up
+                && info.vkCode == sw_vk
+            {
+                if is_up {
+                    guard.swallow_kbd_vk_until_up = None;
+                }
+                return LRESULT(1);
+            }
+
             if is_down
                 && info.vkCode == VK_ESCAPE.0 as u32
                 && WHEEL_ACTIVE.load(Ordering::Relaxed)
             {
+                let prev_vk = guard.held_kbd_vk;
                 guard.wheel_trigger_held = false;
-                guard.held_mouse_vk = None;
                 guard.held_kbd_vk = None;
-                guard.held_kbd_has_mod = false;
+                guard.held_kbd_mods = 0;
+                if prev_vk.is_some() {
+                    guard.swallow_kbd_vk_until_up = prev_vk;
+                }
                 let _ = guard.tx.try_send(PlatformInputEvent::CancelPressed);
                 return LRESULT(1);
             }
 
-            // Self-heal if Windows dropped a WM_KEYUP (e.g., UAC/elevated window or Win+L lock screen)
-            if guard.wheel_trigger_held
-                && let Some(held_vk) = guard.held_kbd_vk
-                && !is_vk_down(VIRTUAL_KEY(held_vk as u16))
-            {
-                guard.wheel_trigger_held = false;
-                guard.held_kbd_vk = None;
-                guard.held_kbd_has_mod = false;
-            }
-
-            // Swallow OS key-repeat while the keyboard wheel trigger is held (no `qqqq` spam!)
+            // Swallow ALL OS keyboard auto-repeat events while the trigger key is held down!
+            // NOTE: Never poll `GetAsyncKeyState(held_vk)` here because swallowing the initial
+            // `WM_KEYDOWN` means Windows never marks `held_vk` down in its async key table.
             if is_down && guard.wheel_trigger_held && guard.held_kbd_vk == Some(info.vkCode) {
                 return LRESULT(1);
             }
 
-            let matched_has_mod = key_chord_matches(&guard.cfg.primary_trigger, info.vkCode)
+            let matched = key_chord_matches(&guard.cfg.primary_trigger, info.vkCode)
                 .or_else(|| key_chord_matches(&guard.cfg.fallback_trigger, info.vkCode));
 
             if is_down
-                && let Some(has_mod) = matched_has_mod
+                && let Some((mods_mask, uses_alt)) = matched
                 && !guard.wheel_trigger_held
             {
                 guard.wheel_trigger_held = true;
                 guard.held_kbd_vk = Some(info.vkCode);
-                guard.held_kbd_has_mod = has_mod;
+                guard.held_kbd_mods = mods_mask;
                 WHEEL_ACTIVE.store(true, Ordering::Relaxed);
+                if uses_alt {
+                    inject_alt_menu_mask();
+                }
                 let cursor = get_cursor_pos_win32();
                 let monitor = monitor_rect_from_point(cursor);
                 let _ = guard
@@ -529,13 +618,17 @@ unsafe extern "system" fn low_level_kbd_proc(
                     .try_send(PlatformInputEvent::WheelTriggerPressed { cursor, monitor });
                 return LRESULT(1);
             } else if is_up && guard.wheel_trigger_held && guard.held_kbd_vk.is_some() {
-                // Release cleanly whether the letter key OR its modifier (when chord uses one) lifts first!
                 let key_lifted = guard.held_kbd_vk == Some(info.vkCode);
-                let mod_lifted = guard.held_kbd_has_mod && is_modifier_vk(info.vkCode);
+                let mod_lifted = (guard.held_kbd_mods & modifier_bit_for_vk(info.vkCode)) != 0;
                 if key_lifted || mod_lifted {
+                    let prev_vk = guard.held_kbd_vk;
                     guard.wheel_trigger_held = false;
                     guard.held_kbd_vk = None;
-                    guard.held_kbd_has_mod = false;
+                    guard.held_kbd_mods = 0;
+                    if mod_lifted && !key_lifted {
+                        // Keep swallowing the letter key until the user physically lifts it!
+                        guard.swallow_kbd_vk_until_up = prev_vk;
+                    }
                     let cursor = get_cursor_pos_win32();
                     let _ = guard
                         .tx
@@ -560,13 +653,21 @@ fn parse_vk_name(name: &str) -> Option<VIRTUAL_KEY> {
     }
     match up.as_str() {
         "CTRL" | "CONTROL" => Some(VK_CONTROL),
-        "ALT" | "OPTION" => Some(VK_MENU),
+        "ALT" | "OPTION" | "OPT" => Some(VK_MENU),
         "SHIFT" => Some(VK_SHIFT),
         "WIN" | "META" | "SUPER" | "CMD" => Some(VK_LWIN),
         "SPACE" => Some(VIRTUAL_KEY(0x20)),
         "ENTER" | "RETURN" => Some(VIRTUAL_KEY(0x0D)),
         "TAB" => Some(VIRTUAL_KEY(0x09)),
         "ESC" | "ESCAPE" => Some(VK_ESCAPE),
+        "BACKSPACE" | "BKSP" => Some(VIRTUAL_KEY(0x08)),
+        "DELETE" | "DEL" => Some(VIRTUAL_KEY(0x2E)),
+        "INSERT" | "INS" => Some(VIRTUAL_KEY(0x2D)),
+        "HOME" => Some(VIRTUAL_KEY(0x24)),
+        "END" => Some(VIRTUAL_KEY(0x23)),
+        "PAGEUP" | "PGUP" => Some(VIRTUAL_KEY(0x21)),
+        "PAGEDOWN" | "PGDN" => Some(VIRTUAL_KEY(0x22)),
+        "PRINTSCREEN" | "PRTSC" => Some(VIRTUAL_KEY(0x2C)),
         "UP" => Some(VIRTUAL_KEY(0x26)),
         "DOWN" => Some(VIRTUAL_KEY(0x28)),
         "LEFT" => Some(VIRTUAL_KEY(0x25)),
@@ -574,14 +675,20 @@ fn parse_vk_name(name: &str) -> Option<VIRTUAL_KEY> {
         "." | "PERIOD" | "DOT" => Some(VIRTUAL_KEY(0xBE)),
         "," | "COMMA" => Some(VIRTUAL_KEY(0xBC)),
         "-" | "MINUS" => Some(VIRTUAL_KEY(0xBD)),
-        "=" | "EQUALS" | "PLUS" => Some(VIRTUAL_KEY(0xBB)),
+        "=" | "EQUALS" | "PLUS" | "+" => Some(VIRTUAL_KEY(0xBB)),
         "/" | "SLASH" => Some(VIRTUAL_KEY(0xBF)),
+        "\\" | "BACKSLASH" => Some(VIRTUAL_KEY(0xDC)),
+        "'" | "QUOTE" => Some(VIRTUAL_KEY(0xDE)),
         "`" | "BACKQUOTE" | "TILDE" => Some(VIRTUAL_KEY(0xC0)),
         ";" | "SEMICOLON" => Some(VIRTUAL_KEY(0xBA)),
         "[" | "LBRACKET" => Some(VIRTUAL_KEY(0xDB)),
         "]" | "RBRACKET" => Some(VIRTUAL_KEY(0xDD)),
-        "BACKSPACE" => Some(VIRTUAL_KEY(0x08)),
-        "DELETE" | "DEL" => Some(VIRTUAL_KEY(0x2E)),
+        "MEDIA_PLAY_PAUSE" | "PLAYPAUSE" => Some(VK_MEDIA_PLAY_PAUSE),
+        "MEDIA_NEXT" | "NEXTTRACK" => Some(VK_MEDIA_NEXT_TRACK),
+        "MEDIA_PREV" | "PREVTRACK" => Some(VK_MEDIA_PREV_TRACK),
+        "VOLUME_UP" | "VOLUP" => Some(VK_VOLUME_UP),
+        "VOLUME_DOWN" | "VOLDOWN" => Some(VK_VOLUME_DOWN),
+        "VOLUME_MUTE" | "VOLMUTE" => Some(VK_VOLUME_MUTE),
         "F1" => Some(VIRTUAL_KEY(0x70)),
         "F2" => Some(VIRTUAL_KEY(0x71)),
         "F3" => Some(VIRTUAL_KEY(0x72)),
@@ -594,12 +701,27 @@ fn parse_vk_name(name: &str) -> Option<VIRTUAL_KEY> {
         "F10" => Some(VIRTUAL_KEY(0x79)),
         "F11" => Some(VIRTUAL_KEY(0x7A)),
         "F12" => Some(VIRTUAL_KEY(0x7B)),
+        "F13" => Some(VIRTUAL_KEY(0x7C)),
+        "F14" => Some(VIRTUAL_KEY(0x7D)),
+        "F15" => Some(VIRTUAL_KEY(0x7E)),
+        "F16" => Some(VIRTUAL_KEY(0x7F)),
+        "F17" => Some(VIRTUAL_KEY(0x80)),
+        "F18" => Some(VIRTUAL_KEY(0x81)),
+        "F19" => Some(VIRTUAL_KEY(0x82)),
+        "F20" => Some(VIRTUAL_KEY(0x83)),
+        "F21" => Some(VIRTUAL_KEY(0x84)),
+        "F22" => Some(VIRTUAL_KEY(0x85)),
+        "F23" => Some(VIRTUAL_KEY(0x86)),
+        "F24" => Some(VIRTUAL_KEY(0x87)),
         _ => None,
     }
 }
 
 fn is_extended_vk(vk: VIRTUAL_KEY) -> bool {
-    matches!(vk.0, 0x25..=0x28 | 0x2E | 0x5B | 0x5C)
+    matches!(
+        vk.0,
+        0x21..=0x28 | 0x2C..=0x2E | 0x5B | 0x5C | 0xAD..=0xB3
+    )
 }
 
 fn send_key_chord_win32(keys: &[String]) {
@@ -607,18 +729,21 @@ fn send_key_chord_win32(keys: &[String]) {
     if vks.is_empty() {
         return;
     }
-    let mut inputs = Vec::with_capacity(vks.len() * 2);
+    let mut downs = Vec::with_capacity(vks.len());
+    let mut ups = Vec::with_capacity(vks.len());
     for &vk in &vks {
+        let scan = unsafe { MapVirtualKeyW(vk.0 as u32, MAPVK_VK_TO_VSC) as u16 };
         let flags = if is_extended_vk(vk) {
             KEYEVENTF_EXTENDEDKEY
         } else {
             Default::default()
         };
-        inputs.push(INPUT {
+        downs.push(INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
                 ki: KEYBDINPUT {
                     wVk: vk,
+                    wScan: scan,
                     dwFlags: flags,
                     ..Default::default()
                 },
@@ -626,15 +751,17 @@ fn send_key_chord_win32(keys: &[String]) {
         });
     }
     for &vk in vks.iter().rev() {
+        let scan = unsafe { MapVirtualKeyW(vk.0 as u32, MAPVK_VK_TO_VSC) as u16 };
         let mut flags = KEYEVENTF_KEYUP;
         if is_extended_vk(vk) {
             flags |= KEYEVENTF_EXTENDEDKEY;
         }
-        inputs.push(INPUT {
+        ups.push(INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
                 ki: KEYBDINPUT {
                     wVk: vk,
+                    wScan: scan,
                     dwFlags: flags,
                     ..Default::default()
                 },
@@ -642,7 +769,11 @@ fn send_key_chord_win32(keys: &[String]) {
         });
     }
     unsafe {
-        let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+        let _ = SendInput(&downs, std::mem::size_of::<INPUT>() as i32);
+    }
+    thread::sleep(Duration::from_millis(12));
+    unsafe {
+        let _ = SendInput(&ups, std::mem::size_of::<INPUT>() as i32);
     }
 }
 
@@ -695,7 +826,7 @@ impl CachedDib {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
                     biWidth: width,
-                    biHeight: -height, // top-down DIB
+                    biHeight: -height,
                     biPlanes: 1,
                     biBitCount: 32,
                     biCompression: BI_RGB.0,
@@ -737,9 +868,6 @@ impl Drop for CachedDib {
     }
 }
 
-/// Ultra-lightweight Win32 `UpdateLayeredWindow` overlay with a cached DIB section:
-/// ZERO heap allocations & ZERO GDI kernel allocations per animation frame,
-/// and 100% buffer reclamation immediately on `hide()`.
 struct Win32LayeredOverlay {
     hwnd: HWND,
     visible: bool,
@@ -788,8 +916,6 @@ impl OverlaySurface for Win32LayeredOverlay {
 
         unsafe {
             let screen_dc = GetDC(HWND::default());
-
-            // Reuse cached DIB across 144 FPS frames; only reallocate if dimensions change.
             let needs_new = self
                 .dib
                 .as_ref()
@@ -800,16 +926,15 @@ impl OverlaySurface for Win32LayeredOverlay {
             }
 
             if let Some(dib) = self.dib.as_ref() {
-                // Direct zero-allocation premultiplied RGBA -> BGRA copy straight into DIB memory!
                 let src = pixmap.data();
                 let dst = std::slice::from_raw_parts_mut(dib.bits, src.len());
                 let (dst_px, _) = dst.as_chunks_mut::<4>();
                 let (src_px, _) = src.as_chunks::<4>();
                 for (d, s) in dst_px.iter_mut().zip(src_px.iter()) {
-                    d[0] = s[2]; // B
-                    d[1] = s[1]; // G
-                    d[2] = s[0]; // R
-                    d[3] = s[3]; // A
+                    d[0] = s[2];
+                    d[1] = s[1];
+                    d[2] = s[0];
+                    d[3] = s[3];
                 }
 
                 let dst_pt = POINT {
@@ -825,10 +950,7 @@ impl OverlaySurface for Win32LayeredOverlay {
                     AlphaFormat: AC_SRC_ALPHA as u8,
                 };
 
-                if !self.visible {
-                    let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
-                    self.visible = true;
-                }
+                // Update bitmap & coordinates BEFORE ShowWindow so the overlay NEVER flashes at its old position!
                 let _ = UpdateLayeredWindow(
                     self.hwnd,
                     screen_dc,
@@ -840,6 +962,10 @@ impl OverlaySurface for Win32LayeredOverlay {
                     Some(&blend),
                     ULW_ALPHA,
                 );
+                if !self.visible {
+                    let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                    self.visible = true;
+                }
             }
 
             let _ = ReleaseDC(HWND::default(), screen_dc);
@@ -853,7 +979,6 @@ impl OverlaySurface for Win32LayeredOverlay {
             }
             self.visible = false;
         }
-        // Release DIB memory immediately when hidden to enforce Zero-Window Idle RAM budget!
         self.dib = None;
     }
 
@@ -879,9 +1004,11 @@ fn register_popup_class() -> Result<(), String> {
         let hmod: HINSTANCE = GetModuleHandleW(PCWSTR::null())
             .map(|m| m.into())
             .unwrap_or_default();
+        let arrow = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
         let wc = WNDCLASSW {
             lpfnWndProc: Some(popup_wnd_proc),
             hInstance: hmod,
+            hCursor: arrow,
             lpszClassName: w!("OrbitzTaskbarPopup"),
             ..Default::default()
         };
@@ -911,6 +1038,17 @@ unsafe extern "system" fn popup_wnd_proc(
 
     match msg {
         WM_MOUSEMOVE => {
+            if !POPUP_TRACKING_LEAVE.swap(true, Ordering::AcqRel) {
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                unsafe {
+                    let _ = TrackMouseEvent(&mut tme);
+                }
+            }
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             send_ev(PopupWindowEvent::HoverMoved {
@@ -919,16 +1057,44 @@ unsafe extern "system" fn popup_wnd_proc(
             });
             return LRESULT(0);
         }
+        WM_MOUSELEAVE_MSG => {
+            POPUP_TRACKING_LEAVE.store(false, Ordering::Release);
+            POPUP_HAND_CURSOR.store(false, Ordering::Release);
+            POPUP_LBTN_DOWN_INSIDE.store(false, Ordering::Release);
+            send_ev(PopupWindowEvent::HoverLeft);
+            return LRESULT(0);
+        }
+        WM_SETCURSOR => {
+            let cursor_id = if POPUP_HAND_CURSOR.load(Ordering::Relaxed) {
+                IDC_HAND
+            } else {
+                IDC_ARROW
+            };
+            unsafe {
+                if let Ok(cur) = LoadCursorW(None, cursor_id) {
+                    SetCursor(cur);
+                }
+            }
+            return LRESULT(1);
+        }
+        WM_LBUTTONDOWN => {
+            POPUP_LBTN_DOWN_INSIDE.store(true, Ordering::Release);
+            return LRESULT(0);
+        }
         WM_LBUTTONUP => {
-            let x = (lparam.0 & 0xFFFF) as i16 as i32;
-            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            send_ev(PopupWindowEvent::LeftClicked {
-                local_px_x: x,
-                local_px_y: y,
-            });
+            if POPUP_LBTN_DOWN_INSIDE.swap(false, Ordering::AcqRel) {
+                let x = (lparam.0 & 0xFFFF) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                send_ev(PopupWindowEvent::LeftClicked {
+                    local_px_x: x,
+                    local_px_y: y,
+                });
+            }
             return LRESULT(0);
         }
         WM_ACTIVATE if (wparam.0 & 0xFFFF) == 0 => {
+            POPUP_TRACKING_LEAVE.store(false, Ordering::Release);
+            POPUP_LBTN_DOWN_INSIDE.store(false, Ordering::Release);
             send_ev(PopupWindowEvent::Dismissed);
         }
         WM_KEYDOWN if wparam.0 == VK_ESCAPE.0 as usize => {
@@ -940,8 +1106,6 @@ unsafe extern "system" fn popup_wnd_proc(
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
-/// Interactive, clickable, per-pixel-alpha Win32 layered taskbar popover.
-/// Allocates its DIB ONLY while open and releases 100% of memory immediately on `hide()`.
 struct Win32LayeredPopup {
     hwnd: HWND,
     visible: bool,
@@ -1024,11 +1188,7 @@ impl Win32LayeredPopup {
                     AlphaFormat: AC_SRC_ALPHA as u8,
                 };
 
-                if activate || !self.visible {
-                    let _ = ShowWindow(self.hwnd, SW_SHOW);
-                    let _ = SetForegroundWindow(self.hwnd);
-                    self.visible = true;
-                }
+                // UpdateLayeredWindow BEFORE ShowWindow eliminates first-frame flicker!
                 let _ = UpdateLayeredWindow(
                     self.hwnd,
                     screen_dc,
@@ -1040,6 +1200,11 @@ impl Win32LayeredPopup {
                     Some(&blend),
                     ULW_ALPHA,
                 );
+                if activate || !self.visible {
+                    let _ = ShowWindow(self.hwnd, SW_SHOW);
+                    let _ = SetForegroundWindow(self.hwnd);
+                    self.visible = true;
+                }
             }
             let _ = ReleaseDC(HWND::default(), screen_dc);
         }
@@ -1048,12 +1213,27 @@ impl Win32LayeredPopup {
 
 impl PopupSurface for Win32LayeredPopup {
     fn show_pixmap(&mut self, screen_x: i32, screen_y: i32, pixmap: &Pixmap) {
+        POPUP_TRACKING_LEAVE.store(false, Ordering::Release);
+        POPUP_HAND_CURSOR.store(false, Ordering::Release);
+        POPUP_LBTN_DOWN_INSIDE.store(false, Ordering::Release);
         self.present_pixmap(screen_x, screen_y, pixmap, true);
     }
 
     fn update_pixmap(&mut self, screen_x: i32, screen_y: i32, pixmap: &Pixmap) {
         if self.visible {
             self.present_pixmap(screen_x, screen_y, pixmap, false);
+        }
+    }
+
+    fn set_pointer_cursor(&mut self, hand: bool) {
+        let prev = POPUP_HAND_CURSOR.swap(hand, Ordering::AcqRel);
+        if prev != hand && self.visible {
+            unsafe {
+                let id = if hand { IDC_HAND } else { IDC_ARROW };
+                if let Ok(cur) = LoadCursorW(None, id) {
+                    SetCursor(cur);
+                }
+            }
         }
     }
 
@@ -1064,6 +1244,9 @@ impl PopupSurface for Win32LayeredPopup {
             }
             self.visible = false;
         }
+        POPUP_TRACKING_LEAVE.store(false, Ordering::Release);
+        POPUP_HAND_CURSOR.store(false, Ordering::Release);
+        POPUP_LBTN_DOWN_INSIDE.store(false, Ordering::Release);
         self.dib = None;
         while self.rx.try_recv().is_ok() {}
     }
@@ -1092,6 +1275,224 @@ pub(crate) fn attach_parent_console() {
     }
 }
 
+pub(crate) fn lock_workstation() {
+    unsafe {
+        let _ = LockWorkStation();
+    }
+}
+
+pub(crate) fn focus_existing_studio_window() -> bool {
+    unsafe {
+        if let Ok(hwnd) = FindWindowW(PCWSTR::null(), w!("Orbitz Studio"))
+            && !hwnd.is_invalid()
+        {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+            let _ = SetForegroundWindow(hwnd);
+            return true;
+        }
+    }
+    false
+}
+
+/// Calls native Win32 `ShellExecuteW` directly — ~1ms latency, ZERO PowerShell spawn,
+/// and NEVER falls back to `explorer.exe <app>` (which hijacks the browser!).
+pub(crate) fn shell_execute_open_win32(target: &str, params: Option<&str>) -> bool {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: HWND,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+
+    let op: Vec<u16> = OsStr::new("open").encode_wide().chain(std::iter::once(0)).collect();
+    let file: Vec<u16> = OsStr::new(target).encode_wide().chain(std::iter::once(0)).collect();
+    let params_w: Option<Vec<u16>> = params
+        .filter(|p| !p.trim().is_empty())
+        .map(|p| OsStr::new(p).encode_wide().chain(std::iter::once(0)).collect());
+    let dir_w: Option<Vec<u16>> = std::path::Path::new(target)
+        .parent()
+        .filter(|p| p.exists())
+        .map(|p| OsStr::new(p).encode_wide().chain(std::iter::once(0)).collect());
+
+    let res = unsafe {
+        ShellExecuteW(
+            HWND::default(),
+            op.as_ptr(),
+            file.as_ptr(),
+            params_w.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
+            dir_w.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
+            SW_SHOW.0,
+        )
+    };
+    res > 32
+}
+
+/// Resolves registered Windows application names (e.g. `chrome.exe`, `spotify.exe`, `winword.exe`)
+/// via `HKCU` / `HKLM\Software\Microsoft\Windows\CurrentVersion\App Paths\`.
+pub(crate) fn lookup_app_path_win32(name: &str) -> Option<String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+
+    if name.contains(['\\', '/']) {
+        return None;
+    }
+    let candidates: Vec<String> = if name.to_ascii_lowercase().ends_with(".exe") {
+        vec![name.to_string()]
+    } else {
+        vec![format!("{name}.exe"), name.to_string()]
+    };
+
+    for cand in candidates {
+        let subkey_str = format!(r"Software\Microsoft\Windows\CurrentVersion\App Paths\{cand}");
+        let subkey_w: Vec<u16> = OsStr::new(&subkey_str)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+            let mut hkey = HKEY::default();
+            let opened = unsafe {
+                RegOpenKeyExW(
+                    root,
+                    PCWSTR::from_raw(subkey_w.as_ptr()),
+                    0,
+                    KEY_QUERY_VALUE,
+                    &mut hkey,
+                )
+            };
+            if opened.is_err() {
+                continue;
+            }
+            let mut bytes = 0u32;
+            let q1 = unsafe {
+                RegQueryValueExW(hkey, PCWSTR::null(), None, None, None, Some(&mut bytes))
+            };
+            let mut found = None;
+            if q1.is_ok() && (2..=4096).contains(&bytes) {
+                let mut buf = vec![0u16; (bytes as usize).div_ceil(2)];
+                let q2 = unsafe {
+                    RegQueryValueExW(
+                        hkey,
+                        PCWSTR::null(),
+                        None,
+                        None,
+                        Some(buf.as_mut_ptr() as *mut u8),
+                        Some(&mut bytes),
+                    )
+                };
+                if q2.is_ok() {
+                    while buf.last() == Some(&0) {
+                        buf.pop();
+                    }
+                    let s = String::from_utf16_lossy(&buf).trim().trim_matches('"').to_string();
+                    if !s.is_empty() {
+                        found = Some(s);
+                    }
+                }
+            }
+            unsafe {
+                let _ = RegCloseKey(hkey);
+            }
+            if found.is_some() {
+                return found;
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn read_clipboard_text() -> Option<String> {
+    const CF_UNICODETEXT: u32 = 13;
+    unsafe {
+        if OpenClipboard(HWND::default()).is_err() {
+            return None;
+        }
+        let out = if let Ok(handle) = GetClipboardData(CF_UNICODETEXT) {
+            let hmem = HGLOBAL(handle.0);
+            let ptr = GlobalLock(hmem) as *const u16;
+            if !ptr.is_null() {
+                let mut len = 0usize;
+                while *ptr.add(len) != 0 && len < 65_536 {
+                    len += 1;
+                }
+                let slice = std::slice::from_raw_parts(ptr, len);
+                let text = String::from_utf16_lossy(slice);
+                let _ = GlobalUnlock(hmem);
+                if text.is_empty() { None } else { Some(text) }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let _ = CloseClipboard();
+        out
+    }
+}
+
+pub(crate) fn write_clipboard_text(text: &str) -> bool {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    const CF_UNICODETEXT: u32 = 13;
+
+    let wide: Vec<u16> = OsStr::new(text)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let byte_len = wide.len() * 2;
+    unsafe {
+        if OpenClipboard(HWND::default()).is_err() {
+            return false;
+        }
+        let _ = EmptyClipboard();
+        let ok = if let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, byte_len) {
+            let dst = GlobalLock(hmem) as *mut u16;
+            if !dst.is_null() {
+                std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
+                let _ = GlobalUnlock(hmem);
+                SetClipboardData(CF_UNICODETEXT, HANDLE(hmem.0)).is_ok()
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        let _ = CloseClipboard();
+        ok
+    }
+}
+
+pub(crate) fn is_start_at_login_enabled() -> bool {
+    let mut hkey = HKEY::default();
+    let status = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Run"),
+            0,
+            KEY_QUERY_VALUE,
+            &mut hkey,
+        )
+    };
+    if status.is_err() {
+        return false;
+    }
+    let exists = unsafe {
+        RegQueryValueExW(hkey, w!("Orbitz"), None, None, None, None).is_ok()
+    };
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+    exists
+}
+
 pub(crate) fn sync_start_at_login(enabled: bool) -> Result<(), String> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
@@ -1112,7 +1513,7 @@ pub(crate) fn sync_start_at_login(enabled: bool) -> Result<(), String> {
 
     let result = if enabled {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let quoted = format!("\"{}\"", exe.display());
+        let quoted = format!("\"{}\" --background", exe.display());
         let wide: Vec<u16> = OsStr::new(&quoted)
             .encode_wide()
             .chain(std::iter::once(0))

@@ -14,7 +14,7 @@ struct PlayRequest {
 
 /// Non-blocking, ultra-light procedural Micro-SFX player.
 /// Lazily spawns the background audio worker only on the first audible cue (zero threads at startup
-/// or when SFX is disabled) and suspends the OS audio stream after 2 seconds of silence.
+/// or when SFX is disabled) and suspends the OS audio stream after 4 seconds of silence.
 pub struct SfxEngine {
     tx: OnceLock<Sender<PlayRequest>>,
 }
@@ -64,13 +64,6 @@ fn audio_worker(rx: Receiver<PlayRequest>) {
         };
         let sample_rate = config.sample_rate().0 as f32;
         let channels = config.channels() as usize;
-
-        if let Ok(mut guard) = active_voices.lock() {
-            guard.push(ActiveVoice {
-                samples: synthesize_cue(first_req.cue, first_req.volume, sample_rate),
-                pos: 0,
-            });
-        }
 
         let voices_cb = Arc::clone(&active_voices);
         let stream_res = match config.sample_format() {
@@ -150,14 +143,23 @@ fn audio_worker(rx: Receiver<PlayRequest>) {
             continue;
         }
 
-        // Keep stream warm while user is actively sweeping sectors; drop cleanly after 2s idle.
+        // Only enqueue voice AFTER stream successfully started (prevents voice leak on device failure)
+        // and prepend 4ms silent pre-roll on cold wake so WASAPI/Bluetooth hardware never clips onset.
+        if let Ok(mut guard) = active_voices.lock() {
+            guard.clear();
+            let pre_roll = (sample_rate * 0.004) as usize;
+            let mut samples = vec![0.0_f32; pre_roll];
+            samples.extend(synthesize_cue(first_req.cue, first_req.volume, sample_rate));
+            guard.push(ActiveVoice { samples, pos: 0 });
+        }
+
+        // Keep stream warm for 4s while user is actively sweeping sectors; drop cleanly when idle.
         let mut last_activity = Instant::now();
         loop {
             match rx.recv_timeout(Duration::from_millis(120)) {
                 Ok(req) => {
                     last_activity = Instant::now();
                     if let Ok(mut guard) = active_voices.lock() {
-                        // Reap finished voices off the real-time audio thread so callback never deallocates!
                         guard.retain(|v| v.pos < v.samples.len());
                         if guard.len() < 8 {
                             guard.push(ActiveVoice {
@@ -175,7 +177,7 @@ fn audio_worker(rx: Receiver<PlayRequest>) {
                             g.is_empty()
                         })
                         .unwrap_or(true);
-                    if empty && last_activity.elapsed() > Duration::from_secs(2) {
+                    if empty && last_activity.elapsed() > Duration::from_secs(4) {
                         break;
                     }
                 }
@@ -188,7 +190,6 @@ fn audio_worker(rx: Receiver<PlayRequest>) {
 
 fn mix_into_f32(data: &mut [f32], channels: usize, voices: &VoiceList) {
     data.fill(0.0);
-    // Non-blocking try_lock on the real-time audio thread avoids priority inversion / glitches.
     let Ok(mut guard) = voices.try_lock() else {
         return;
     };
@@ -207,20 +208,28 @@ fn mix_into_f32(data: &mut [f32], channels: usize, voices: &VoiceList) {
     }
 }
 
+/// Computes exact instantaneous phase of a linear chirp from `f0` to `f1` over duration `dur`:
+/// $\phi(t) = 2\pi \left(f_0 t + \frac{f_1 - f_0}{2 D} t^2\right)$.
+#[inline]
+fn linear_chirp_phase(f0: f32, f1: f32, t: f32, dur: f32) -> f32 {
+    TAU * (f0 * t + 0.5 * (f1 - f0) * t * t / dur.max(1e-6))
+}
+
 /// Synthesizes crisp, short, non-fatiguing mechanical anime HUD audio cues.
 pub fn synthesize_cue(cue: SfxCue, volume: f32, sample_rate: f32) -> Vec<f32> {
-    let gain = volume * 0.32;
+    let gain = volume.clamp(0.0, 1.0) * 0.32;
     match cue {
         SfxCue::Open => {
-            // 28ms crisp aperture snap (rising pitch sweep 680 -> 1320 Hz)
-            let len = (sample_rate * 0.028) as usize;
+            // 28ms crisp aperture snap (exact linear chirp 680 -> 1320 Hz)
+            let dur = 0.028_f32;
+            let len = (sample_rate * dur) as usize;
             (0..len)
                 .map(|i| {
                     let t = i as f32 / sample_rate;
                     let norm = i as f32 / len as f32;
                     let env = (1.0 - norm).powf(2.2) * (norm * 14.0).min(1.0);
-                    let freq = 680.0 + 640.0 * norm;
-                    (TAU * freq * t).sin() * env * gain
+                    let phase = linear_chirp_phase(680.0, 1320.0, t, dur);
+                    phase.sin() * env * gain
                 })
                 .collect()
         }
@@ -254,15 +263,16 @@ pub fn synthesize_cue(cue: SfxCue, volume: f32, sample_rate: f32) -> Vec<f32> {
                 .collect()
         }
         SfxCue::Cancel => {
-            // 22ms muted low downward detent (420 -> 240 Hz)
-            let len = (sample_rate * 0.022) as usize;
+            // 22ms muted low downward detent (exact linear chirp 420 -> 240 Hz)
+            let dur = 0.022_f32;
+            let len = (sample_rate * dur) as usize;
             (0..len)
                 .map(|i| {
                     let t = i as f32 / sample_rate;
                     let norm = i as f32 / len as f32;
                     let env = (1.0 - norm).powf(2.4) * (norm * 16.0).min(1.0);
-                    let freq = 420.0 - 180.0 * norm;
-                    (TAU * freq * t).sin() * env * gain * 0.8
+                    let phase = linear_chirp_phase(420.0, 240.0, t, dur);
+                    phase.sin() * env * gain * 0.8
                 })
                 .collect()
         }
@@ -286,5 +296,33 @@ mod tests {
             let max_amp = pcm.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
             assert!(max_amp > 0.01 && max_amp <= 1.0, "cue={cue:?} max={max_amp}");
         }
+    }
+
+    #[test]
+    fn chirp_tail_frequencies_match_target_bounds() {
+        let sr = 48_000.0_f32;
+        let est_tail_freq = |pcm: &[f32]| -> f32 {
+            let start = (pcm.len() as f32 * 0.75) as usize;
+            let tail = &pcm[start..];
+            let mut zc = 0usize;
+            for w in tail.windows(2) {
+                if (w[0] <= 0.0 && w[1] > 0.0) || (w[0] >= 0.0 && w[1] < 0.0) {
+                    zc += 1;
+                }
+            }
+            (zc as f32 / 2.0) / (tail.len() as f32 / sr)
+        };
+
+        let open_f = est_tail_freq(&synthesize_cue(SfxCue::Open, 1.0, sr));
+        assert!(
+            (1100.0..=1400.0).contains(&open_f),
+            "Open tail freq should be ~1240 Hz, got {open_f}"
+        );
+
+        let cancel_f = est_tail_freq(&synthesize_cue(SfxCue::Cancel, 1.0, sr));
+        assert!(
+            (200.0..=340.0).contains(&cancel_f),
+            "Cancel tail freq should be ~260 Hz, got {cancel_f}"
+        );
     }
 }

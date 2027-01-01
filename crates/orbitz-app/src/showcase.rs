@@ -38,17 +38,17 @@ pub fn export_all_showcase_assets(out_dir: &Path) -> Result<(), String> {
     let studio_t2_path = out_dir.join("studio_tab2_shortcut.png");
     orbitz_studio::export_studio_preview_sized(
         &cfg,
-        orbitz_studio::StudioTab::AppsWheel,
-        1100.0,
-        680.0,
+        orbitz_studio::StudioTab::WheelSlots,
+        1180.0,
+        720.0,
         1.25,
         &studio_t1_path,
     )?;
     orbitz_studio::export_studio_preview_sized(
         &cfg,
-        orbitz_studio::StudioTab::ShortcutTheme,
-        1100.0,
-        680.0,
+        orbitz_studio::StudioTab::ThemesLook,
+        1180.0,
+        720.0,
         1.25,
         &studio_t2_path,
     )?;
@@ -133,7 +133,7 @@ fn render_hero_banner(base_cfg: &OrbitzConfig) -> Pixmap {
         ColorRgba::rgb(0xFF, 0x4E, 0x26),
     );
 
-    // Brand row: Logo + Orbitz + v0.1.0 pill
+    // Brand row: Logo + Orbitz + version pill
     let logo_box_x = 72.0;
     let logo_box_y = 84.0;
     draw_framed_card(&mut pm, logo_box_x, logo_box_y, 76.0, 76.0, 18.0, BG_CARD, BORDER_CARD);
@@ -174,7 +174,7 @@ fn render_hero_banner(base_cfg: &OrbitzConfig) -> Pixmap {
     );
     draw_text_styled(
         &mut pm,
-        "v0.1.0",
+        concat!("v", env!("CARGO_PKG_VERSION")),
         ver_x + 37.0,
         ver_y + 16.0,
         14.0,
@@ -222,7 +222,7 @@ fn render_hero_banner(base_cfg: &OrbitzConfig) -> Pixmap {
     // 4 Crisp Metric Pills (matching LinkRay editorial polish!)
     let pills = [
         ("0.60 MB idle RAM", ColorRgba::rgb(0x2E, 0xE5, 0x9D)),
-        ("1.76 MB binary", ColorRgba::rgb(0xFF, 0x4E, 0x26)),
+        ("1.9 MB binary", ColorRgba::rgb(0xFF, 0x4E, 0x26)),
         ("120+ FPS native", ColorRgba::rgb(0x18, 0xB8, 0xFF)),
         ("Win · macOS · Linux", ColorRgba::rgb(0xF6, 0xD6, 0x9B)),
     ];

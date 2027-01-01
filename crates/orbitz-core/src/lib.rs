@@ -5,7 +5,8 @@ pub mod spring;
 pub mod theme;
 
 pub use config::{
-    ActionConfig, GeneralConfig, OrbitzConfig, SliceConfig, TriggerMode, TriggerSpec, WheelConfig,
+    ActionConfig, ConfirmAction, GeneralConfig, MediaAction, OrbitzConfig, SliceConfig,
+    SystemAction, TriggerMode, TriggerSpec, WheelConfig,
 };
 pub use fsm::{
     GestureCommand, GestureEvent, GestureFsm, MarkingTrail, WheelRenderState, WheelViewMode,

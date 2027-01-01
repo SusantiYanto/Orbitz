@@ -1924,7 +1924,7 @@ dependencies = [
 
 [[package]]
 name = "orbitz-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "crossbeam-channel",
  "env_logger",
@@ -1944,7 +1944,7 @@ dependencies = [
 
 [[package]]
 name = "orbitz-audio"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cpal",
  "crossbeam-channel",
@@ -1954,7 +1954,7 @@ dependencies = [
 
 [[package]]
 name = "orbitz-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "directories",
  "log",
@@ -1965,7 +1965,7 @@ dependencies = [
 
 [[package]]
 name = "orbitz-platform"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "crossbeam-channel",
  "log",
@@ -1986,7 +1986,7 @@ dependencies = [
 
 [[package]]
 name = "orbitz-render"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "fontdue",
  "log",
@@ -1996,12 +1996,12 @@ dependencies = [
 
 [[package]]
 name = "orbitz-studio"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "log",
- "open",
  "orbitz-audio",
  "orbitz-core",
+ "orbitz-platform",
  "orbitz-render",
  "rfd",
  "softbuffer",

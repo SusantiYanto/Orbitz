@@ -7,9 +7,10 @@ use crossbeam_channel::{select, unbounded};
 use muda::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use notify::{EventKind, RecursiveMode, Watcher};
 use orbitz_audio::SfxEngine;
-use orbitz_core::fsm::{SfxCue, WHEEL_HALF_EXTENT};
+use orbitz_core::fsm::SfxCue;
 use orbitz_core::{
-    GestureCommand, GestureEvent, GestureFsm, OrbitzConfig, Point2D, ThemeId, TriggerSpec,
+    GestureCommand, GestureEvent, GestureFsm, OrbitzConfig, Point2D, ThemeId, TriggerMode,
+    TriggerSpec,
 };
 use orbitz_platform::actions::execute_action;
 use orbitz_platform::ipc::{IpcCommand, send_ipc_command, start_ipc_server};
@@ -17,10 +18,10 @@ use orbitz_platform::{
     HookConfig, OverlaySurface, PlatformInputEvent, PlatformRuntime, PopupWindowEvent,
 };
 use orbitz_render::{
-    Pixmap, TRAY_POPUP_LOGICAL_H, TRAY_POPUP_LOGICAL_W, TrayPopupAction, TrayPopupState,
-    clear_wheel_cache, export_logo_assets, hit_test_tray_popup, render_tray_icon,
-    render_tray_popup, render_tray_popup_into, render_wheel, render_wheel_into,
-    tray_popup_dimensions, wheel_pixmap_dimensions,
+    Pixmap, TRAY_POPUP_LOGICAL_H, TRAY_POPUP_LOGICAL_W, TrayPopupAction, TrayPopupHit,
+    TrayPopupState, clear_wheel_cache, export_logo_assets, hit_test_tray_popup,
+    hit_test_tray_popup_detailed, render_tray_icon, render_tray_popup, render_tray_popup_into,
+    render_wheel, render_wheel_into, tray_popup_dimensions, wheel_pixmap_dimensions_for_config,
 };
 use std::env;
 use std::path::{Path, PathBuf};
@@ -38,8 +39,12 @@ fn main() {
 
     let config_path = OrbitzConfig::default_config_path();
 
+    let mut is_autostart = false;
     if let Some(cmd) = args.first().map(|s| s.as_str()) {
         match cmd {
+            "--background" | "--autostart" => {
+                is_autostart = true;
+            }
             "studio" | "--studio" => {
                 if let Err(err) = orbitz_studio::run_studio(config_path) {
                     eprintln!("Orbitz Studio error: {err}");
@@ -111,7 +116,7 @@ fn main() {
         }
     }
 
-    if let Err(err) = run_daemon(config_path) {
+    if let Err(err) = run_daemon(config_path, is_autostart) {
         log::error!("Orbitz daemon failed: {err}");
         eprintln!("Orbitz daemon failed: {err}");
         std::process::exit(1);
@@ -127,15 +132,18 @@ fn dispatch_cli_ipc(cmd: &IpcCommand) {
 
 fn print_help() {
     println!(
-        "Orbitz v0.1.0 — Ultra-Lightweight Pure Rust Anime-Tactical Radial Quick-Menu\n\n\
+        "Orbitz v{} — Ultra-Lightweight Pure Rust Anime-Tactical Radial Quick-Menu\n\n\
          USAGE:\n  \
-         orbitz                        Start background daemon & system tray\n  \
+         orbitz                        Start daemon, system tray & open Orbitz Studio\n  \
+         orbitz --background           Start silently in system tray (used at OS login)\n  \
          orbitz studio                 Open transient Orbitz Studio visual configurator\n  \
          orbitz trigger                Trigger radial menu at cursor via IPC (Wayland/CLI)\n  \
          orbitz preview-export [DIR]   Render PNG previews of all themes & Studio tabs\n  \
          orbitz export-logo [DIR]      Export Orbitz PNG (512px) and multi-res Windows ICO\n  \
+         orbitz bench                  Run 1.0x / 1.5x / 2.0x vector FPS benchmark\n  \
          orbitz reload                 Hot-reload orbitz.toml\n  \
-         orbitz quit                   Stop the running daemon\n"
+         orbitz quit                   Stop the running daemon\n",
+        env!("CARGO_PKG_VERSION")
     );
 }
 
@@ -148,24 +156,36 @@ fn build_hook_config(cfg: &OrbitzConfig, paused: bool) -> HookConfig {
 }
 
 fn spawn_studio_subprocess() {
+    // Focus existing Orbitz Studio window immediately if already open (single-instance!).
+    if orbitz_platform::focus_existing_studio_window() {
+        return;
+    }
     if let Ok(exe) = env::current_exe() {
         let _ = Command::new(exe).arg("studio").spawn();
     }
 }
 
-fn run_daemon(config_path: PathBuf) -> Result<(), String> {
+fn run_daemon(config_path: PathBuf, is_autostart: bool) -> Result<(), String> {
     let first_run = !config_path.exists();
     let mut cfg = OrbitzConfig::load_or_create(&config_path).map_err(|e| e.to_string())?;
 
-    // If Orbitz is already running, re-launching `orbitz.exe` opens Orbitz Studio immediately
+    // Preserve installer-registered autostart on first run instead of deleting it!
+    if first_run && orbitz_platform::is_start_at_login_enabled() {
+        cfg.general.start_at_login = true;
+        let _ = cfg.save_to_path(&config_path);
+    }
+
     let ipc_rx = match start_ipc_server() {
         Ok(rx) => rx,
         Err(_) => {
-            let _ = send_ipc_command(&IpcCommand::OpenStudio);
+            if !is_autostart {
+                let _ = send_ipc_command(&IpcCommand::OpenStudio);
+            }
             return Ok(());
         }
     };
     let mut hooks_paused = false;
+    let mut hooks_suspended_until: Option<Instant> = None;
 
     if let Err(err) = orbitz_platform::sync_start_at_login(cfg.general.start_at_login) {
         log::warn!("Could not sync start_at_login: {err}");
@@ -175,7 +195,6 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
     let mut wheel_overlay = platform.create_overlay("orbitz-wheel")?;
     let mut tray_popup = platform.create_tray_popup()?;
 
-    // Linux tray-icon (libappindicator) requires GTK initialization before creating the tray icon!
     #[cfg(target_os = "linux")]
     let gtk_ready = match gtk::init() {
         Ok(()) => true,
@@ -185,7 +204,6 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
         }
     };
 
-    // Config hot-reload watcher with debouncing
     let (cfg_tx, cfg_rx) = unbounded::<()>();
     let mut _watcher = notify::recommended_watcher(move |res: Result<notify::Event, _>| {
         if let Ok(ev) = res
@@ -199,8 +217,6 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
         let _ = w.watch(dir, RecursiveMode::NonRecursive);
     }
 
-    // Build System Tray (Windows uses our custom HD layered Orbitz Popover; Linux/macOS use native OS menu).
-    // Gracefully degrades to tray-less daemon mode on minimal Linux WMs without AppIndicator/SNI!
     let (rgba, iw, ih) = render_tray_icon(32);
     let icon = Icon::from_rgba(rgba, iw, ih).map_err(|e| e.to_string())?;
     #[cfg(target_os = "windows")]
@@ -217,10 +233,25 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
     };
 
     #[cfg(not(target_os = "windows"))]
-    let (item_studio, item_trigger, item_reload, item_pause, item_quit, theme_items, _tray) = {
+    let (
+        item_studio,
+        item_trigger,
+        item_toggle_mode,
+        item_reload,
+        item_pause,
+        item_quit,
+        theme_items,
+        _tray,
+    ) = {
         let tray_menu = Menu::new();
         let item_studio = MenuItem::new("Open Orbitz Studio", true, None);
         let item_trigger = MenuItem::new("Trigger Wheel", true, None);
+        let item_toggle_mode = CheckMenuItem::new(
+            "Toggle Mode (Tap to Open)",
+            true,
+            cfg.general.mode == TriggerMode::Toggle,
+            None,
+        );
         let theme_submenu = Submenu::new("Theme", true);
         let mut theme_items: Vec<(ThemeId, CheckMenuItem)> = Vec::with_capacity(ThemeId::ALL.len());
         for theme_id in ThemeId::ALL {
@@ -239,6 +270,7 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
         let _ = tray_menu.append_items(&[
             &item_studio,
             &item_trigger,
+            &item_toggle_mode,
             &PredefinedMenuItem::separator(),
             &theme_submenu,
             &PredefinedMenuItem::separator(),
@@ -262,7 +294,7 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
                 Ok(t) => Some(t),
                 Err(err) => {
                     log::warn!(
-                        "System tray icon unavailable ({err}); Orbitz daemon remains active via global hooks & `orbitz studio` / `orbitz trigger`"
+                        "System tray icon unavailable ({err}); Orbitz daemon remains active via global hooks & CLI"
                     );
                     None
                 }
@@ -273,6 +305,7 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
         (
             item_studio,
             item_trigger,
+            item_toggle_mode,
             item_reload,
             item_pause,
             item_quit,
@@ -284,7 +317,6 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
     let sfx = SfxEngine::spawn();
     let mut fsm = GestureFsm::new();
 
-    // Reusable pixmap buffers: allocated ONLY while visible, dropped immediately on hide!
     let mut wheel_pixmap: Option<Pixmap> = None;
     let mut popup_pixmap: Option<Pixmap> = None;
     let mut popup_pos: (i32, i32) = (0, 0);
@@ -304,15 +336,15 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
     let menu_rx = MenuEvent::receiver();
     let tray_rx = TrayIconEvent::receiver();
 
-    if first_run {
+    if !is_autostart {
         spawn_studio_subprocess();
     }
 
-    // Reclaim temporary startup allocation pages (tray icon pixmap, config parse buffers) immediately.
     platform.trim_idle_memory();
 
     log::info!(
-        "Orbitz v0.1.0 daemon active (trigger='{}', fallback='{}', theme='{}', config='{}')",
+        "Orbitz v{} daemon active (trigger='{}', fallback='{}', theme='{}', config='{}')",
+        env!("CARGO_PKG_VERSION"),
         cfg.general.trigger,
         cfg.general.fallback_trigger,
         cfg.general.theme.display_name(),
@@ -328,7 +360,17 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
             }
         }
 
-        // 1. Drain tray icon clicks (Left-click: Studio; Right-click on Windows: Custom HD Taskbar Popup!)
+        // Safety auto-resume if Studio crashed while recording a shortcut
+        if let Some(deadline) = hooks_suspended_until
+            && Instant::now() >= deadline
+        {
+            hooks_suspended_until = None;
+            platform.update_hook_config(build_hook_config(&cfg, hooks_paused));
+        }
+
+        let effective_paused = hooks_paused || hooks_suspended_until.is_some();
+
+        // 1. Drain tray icon clicks
         while let Some(ev) = pending_tray.take().or_else(|| tray_rx.try_recv().ok()) {
             if let TrayIconEvent::Click {
                 button,
@@ -376,8 +418,9 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
                             let max_x = (mon.x + mon.width) as f32 - pw_f - margin;
                             let min_y = mon.y as f32 + margin;
                             let max_y = (mon.y + mon.height) as f32 - ph_f - margin;
-                            let px = (cursor.x - pw_f * 0.5).clamp(min_x, max_x.max(min_x)).round() as i32;
-                            // Anchor cleanly above the taskbar cursor position (or below if taskbar is on top!)
+                            let px = (cursor.x - pw_f * 0.5)
+                                .clamp(min_x, max_x.max(min_x))
+                                .round() as i32;
                             let above_y = cursor.y - ph_f - 10.0 * popup_scale;
                             let py = if above_y >= min_y {
                                 above_y
@@ -407,7 +450,7 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
             }
         }
 
-        // 1b. Handle interactive hover / click / dismiss events inside the custom taskbar popup
+        // 1b. Handle interactive hover / hover-leave / click / dismiss inside custom taskbar popup
         while let Some(pev) = tray_popup.poll_event() {
             match pev {
                 PopupWindowEvent::HoverMoved {
@@ -417,6 +460,7 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
                     let lx = local_px_x as f32 / popup_scale;
                     let ly = local_px_y as f32 / popup_scale;
                     let next_hover = hit_test_tray_popup(lx, ly);
+                    tray_popup.set_pointer_cursor(next_hover.is_some());
                     if next_hover != popup_hovered {
                         popup_hovered = next_hover;
                         if let Some(pm) = popup_pixmap.as_mut() {
@@ -433,14 +477,39 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
                         }
                     }
                 }
+                PopupWindowEvent::HoverLeft => {
+                    tray_popup.set_pointer_cursor(false);
+                    if popup_hovered.is_some() {
+                        popup_hovered = None;
+                        if let Some(pm) = popup_pixmap.as_mut() {
+                            render_tray_popup_into(
+                                pm,
+                                &cfg,
+                                TrayPopupState {
+                                    paused: hooks_paused,
+                                    hovered: None,
+                                },
+                                popup_scale,
+                            );
+                            tray_popup.update_pixmap(popup_pos.0, popup_pos.1, pm);
+                        }
+                    }
+                }
                 PopupWindowEvent::LeftClicked {
                     local_px_x,
                     local_px_y,
                 } => {
                     let lx = local_px_x as f32 / popup_scale;
                     let ly = local_px_y as f32 / popup_scale;
-                    if let Some(action) = hit_test_tray_popup(lx, ly) {
-                        match action {
+                    match hit_test_tray_popup_detailed(lx, ly) {
+                        TrayPopupHit::OutsideCard => {
+                            tray_popup.hide();
+                            popup_pixmap = None;
+                            popup_hovered = None;
+                            platform.trim_idle_memory();
+                        }
+                        TrayPopupHit::InsideCard => {}
+                        TrayPopupHit::Action(action) => match action {
                             TrayPopupAction::OpenStudio => {
                                 tray_popup.hide();
                                 popup_pixmap = None;
@@ -452,15 +521,13 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
                                 tray_popup.hide();
                                 popup_pixmap = None;
                                 popup_hovered = None;
-                                let mon = platform.primary_monitor();
-                                let center = Point2D::new(
-                                    mon.x as f32 + mon.width as f32 * 0.5,
-                                    mon.y as f32 + mon.height as f32 * 0.5,
-                                );
+                                // Open near cursor on the ACTIVE monitor (clamped safely!) instead of jumping to Monitor 1 center!
+                                let cursor = platform.cursor_position();
+                                let mon = platform.monitor_at_point(cursor);
                                 let now_ms = start_time.elapsed().as_millis() as u64;
                                 let out = fsm.handle(
                                     GestureEvent::TriggerPressed {
-                                        cursor: center,
+                                        cursor,
                                         monitor: mon,
                                         now_ms,
                                         force_toggle: true,
@@ -476,9 +543,17 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
                                     &mut wheel_pixmap,
                                 );
                             }
-                            TrayPopupAction::TogglePause => {
-                                hooks_paused = !hooks_paused;
-                                platform.update_hook_config(build_hook_config(&cfg, hooks_paused));
+                            TrayPopupAction::ToggleMode => {
+                                cfg.general.mode = match cfg.general.mode {
+                                    TriggerMode::Hold => TriggerMode::Toggle,
+                                    TriggerMode::Toggle => TriggerMode::Hold,
+                                };
+                                let _ = cfg.save_to_path(&config_path);
+                                sfx.play(
+                                    SfxCue::SectorTick { index: 1 },
+                                    cfg.general.sfx_enabled,
+                                    cfg.general.sfx_volume,
+                                );
                                 if let Some(pm) = popup_pixmap.as_mut() {
                                     render_tray_popup_into(
                                         pm,
@@ -492,16 +567,29 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
                                     tray_popup.update_pixmap(popup_pos.0, popup_pos.1, pm);
                                 }
                             }
-                            TrayPopupAction::ReloadConfig => {
-                                reload_config(&config_path, &mut cfg, hooks_paused, &platform);
-                                tray_popup.hide();
-                                popup_pixmap = None;
-                                popup_hovered = None;
-                                platform.trim_idle_memory();
+                            TrayPopupAction::TogglePause => {
+                                hooks_paused = !hooks_paused;
+                                platform.update_hook_config(build_hook_config(
+                                    &cfg,
+                                    hooks_paused || hooks_suspended_until.is_some(),
+                                ));
+                                if let Some(pm) = popup_pixmap.as_mut() {
+                                    render_tray_popup_into(
+                                        pm,
+                                        &cfg,
+                                        TrayPopupState {
+                                            paused: hooks_paused,
+                                            hovered: popup_hovered,
+                                        },
+                                        popup_scale,
+                                    );
+                                    tray_popup.update_pixmap(popup_pos.0, popup_pos.1, pm);
+                                }
                             }
                             TrayPopupAction::SelectTheme(theme_id) => {
                                 cfg.general.theme = theme_id;
                                 let _ = cfg.save_to_path(&config_path);
+                                clear_wheel_cache();
                                 sfx.play(
                                     SfxCue::SectorTick { index: 2 },
                                     cfg.general.sfx_enabled,
@@ -525,7 +613,7 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
                                 wheel_overlay.hide();
                                 return Ok(());
                             }
-                        }
+                        },
                     }
                 }
                 PopupWindowEvent::Dismissed => {
@@ -562,15 +650,31 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
                     wheel_overlay.as_mut(),
                     &mut wheel_pixmap,
                 );
+            } else if ev.id == item_toggle_mode.id() {
+                cfg.general.mode = match cfg.general.mode {
+                    TriggerMode::Hold => TriggerMode::Toggle,
+                    TriggerMode::Toggle => TriggerMode::Hold,
+                };
+                item_toggle_mode.set_checked(cfg.general.mode == TriggerMode::Toggle);
+                let _ = cfg.save_to_path(&config_path);
+                sfx.play(
+                    SfxCue::SectorTick { index: 1 },
+                    cfg.general.sfx_enabled,
+                    cfg.general.sfx_volume,
+                );
             } else if ev.id == item_reload.id() {
-                reload_config(&config_path, &mut cfg, hooks_paused, &platform);
+                reload_config(&config_path, &mut cfg, effective_paused, &platform);
+                item_toggle_mode.set_checked(cfg.general.mode == TriggerMode::Toggle);
                 for (tid, item) in &theme_items {
                     item.set_checked(cfg.general.theme == *tid);
                 }
             } else if ev.id == item_pause.id() {
                 hooks_paused = !hooks_paused;
                 item_pause.set_checked(hooks_paused);
-                platform.update_hook_config(build_hook_config(&cfg, hooks_paused));
+                platform.update_hook_config(build_hook_config(
+                    &cfg,
+                    hooks_paused || hooks_suspended_until.is_some(),
+                ));
             } else if ev.id == item_quit.id() {
                 wheel_overlay.hide();
                 return Ok(());
@@ -580,6 +684,7 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
                 let chosen_theme = *chosen_theme;
                 cfg.general.theme = chosen_theme;
                 let _ = cfg.save_to_path(&config_path);
+                clear_wheel_cache();
                 for (tid, item) in &theme_items {
                     item.set_checked(*tid == chosen_theme);
                 }
@@ -599,10 +704,13 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
             && Instant::now() >= deadline
         {
             pending_reload_at = None;
-            reload_config(&config_path, &mut cfg, hooks_paused, &platform);
+            reload_config(&config_path, &mut cfg, effective_paused, &platform);
             #[cfg(not(target_os = "windows"))]
-            for (tid, item) in &theme_items {
-                item.set_checked(cfg.general.theme == *tid);
+            {
+                item_toggle_mode.set_checked(cfg.general.mode == TriggerMode::Toggle);
+                for (tid, item) in &theme_items {
+                    item.set_checked(cfg.general.theme == *tid);
+                }
             }
         }
 
@@ -637,9 +745,27 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
                     );
                 }
                 IpcCommand::ReloadConfig => {
-                    reload_config(&config_path, &mut cfg, hooks_paused, &platform);
+                    reload_config(&config_path, &mut cfg, effective_paused, &platform);
+                    #[cfg(not(target_os = "windows"))]
+                    {
+                        item_toggle_mode.set_checked(cfg.general.mode == TriggerMode::Toggle);
+                        for (tid, item) in &theme_items {
+                            item.set_checked(cfg.general.theme == *tid);
+                        }
+                    }
                 }
                 IpcCommand::OpenStudio => spawn_studio_subprocess(),
+                IpcCommand::SuspendHooks(suspend) => {
+                    hooks_suspended_until = if suspend {
+                        Some(Instant::now() + Duration::from_secs(20))
+                    } else {
+                        None
+                    };
+                    platform.update_hook_config(build_hook_config(
+                        &cfg,
+                        hooks_paused || hooks_suspended_until.is_some(),
+                    ));
+                }
                 IpcCommand::Quit => {
                     wheel_overlay.hide();
                     return Ok(());
@@ -689,6 +815,9 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
                 PlatformInputEvent::LeftClicked { cursor } => {
                     Some(GestureEvent::LeftClicked { cursor, now_ms })
                 }
+                PlatformInputEvent::RightClicked { cursor } => {
+                    Some(GestureEvent::RightClicked { cursor, now_ms })
+                }
                 PlatformInputEvent::CancelPressed => Some(GestureEvent::Cancel { now_ms }),
             };
 
@@ -717,8 +846,8 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
             );
         }
 
-        // Sync lock-free OS hook flags
-        platform.set_wheel_state(fsm.is_active(), fsm.is_toggle_mode_open());
+        // Sync lock-free OS hook flags using `is_capturing_input()` (NEVER swallows clicks during ClosingTrail!)
+        platform.set_wheel_state(fsm.is_capturing_input(), fsm.is_toggle_mode_open());
 
         // 5. Tick & render only while active AND dirty
         if fsm.is_active() {
@@ -740,7 +869,7 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
             if fsm.needs_redraw() {
                 let frame_start = Instant::now();
                 let scale = fsm.active_scale();
-                let side = wheel_pixmap_dimensions(scale);
+                let side = wheel_pixmap_dimensions_for_config(&cfg, scale);
                 let needs_new = wheel_pixmap
                     .as_ref()
                     .map(|p| p.width() != side)
@@ -751,24 +880,22 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
                 if let Some(pm) = wheel_pixmap.as_mut() {
                     let state = fsm.render_state(&cfg);
                     render_wheel_into(pm, &state, &cfg, scale);
-                    let sx = (state.center_screen.x - WHEEL_HALF_EXTENT * scale).round() as i32;
-                    let sy = (state.center_screen.y - WHEEL_HALF_EXTENT * scale).round() as i32;
+                    let half_px = fsm.active_half_extent() * scale;
+                    let sx = (state.center_screen.x - half_px).round() as i32;
+                    let sy = (state.center_screen.y - half_px).round() as i32;
                     wheel_overlay.show_pixmap(sx, sy, pm);
                 }
                 fsm.mark_rendered();
-                // Exact 120 FPS frame-budget pacing via Win32 high-res timer (no 15.6ms quantization!)
                 let target = Duration::from_micros(8333);
                 let spent = frame_start.elapsed();
                 if let Some(rem) = target.checked_sub(spent) {
                     platform.sleep_high_res(rem);
                 }
             } else {
-                // During the 45ms Arming window, wake every 6ms so bloom fires right on schedule;
-                // once open & settled, wait up to 32ms (waking instantly on any input/IPC event!).
                 let active_wait = if fsm.is_visible() {
-                    Duration::from_millis(32)
+                    Duration::from_millis(24)
                 } else {
-                    Duration::from_millis(6)
+                    Duration::from_millis(5)
                 };
                 select! {
                     recv(input_rx) -> ev => if let Ok(ev) = ev { pending_input = Some(ev); },
@@ -782,14 +909,13 @@ fn run_daemon(config_path: PathBuf) -> Result<(), String> {
                 wheel_pixmap = None;
                 platform.trim_idle_memory();
             }
-            // Instant sub-ms wakeup on input, IPC (`orbitz trigger`), tray click, or config save;
-            // low-power OS event pump cadence while completely idle.
+            // Responsive 25ms Win32 message pump cadence while idle (~0.0% CPU, instant tray response!)
             let wait_ms = if tray_popup.is_visible() {
-                10
+                8
             } else if cfg!(target_os = "windows") {
-                120
+                25
             } else {
-                50
+                40
             };
             #[cfg(target_os = "windows")]
             select! {
@@ -853,6 +979,7 @@ fn reload_config(
         Ok(new_cfg) => {
             let autostart_changed = new_cfg.general.start_at_login != cfg.general.start_at_login;
             *cfg = new_cfg;
+            clear_wheel_cache();
             platform.update_hook_config(build_hook_config(cfg, paused));
             if autostart_changed
                 && let Err(err) = orbitz_platform::sync_start_at_login(cfg.general.start_at_login)
@@ -897,15 +1024,13 @@ fn run_render_benchmark() {
         );
     }
     let settled_state = fsm.render_state(&cfg);
-    // Simulate mid-bloom uncached frame too
     let mut bloom_state = settled_state;
     bloom_state.bloom_progress = 0.72;
 
     for scale in [1.0_f32, 1.5, 2.0] {
-        let side = wheel_pixmap_dimensions(scale);
+        let side = wheel_pixmap_dimensions_for_config(&cfg, scale);
         let mut pm = Pixmap::new(side, side).expect("valid bench pixmap");
 
-        // 1. Steady-state hover / sweep frame (static layer cached)
         render_wheel_into(&mut pm, &settled_state, &cfg, scale);
         let iters = 150u32;
         let start = Instant::now();
@@ -915,7 +1040,6 @@ fn run_render_benchmark() {
         let avg_ms = start.elapsed().as_secs_f64() * 1000.0 / iters as f64;
         let max_fps = 1000.0 / avg_ms;
 
-        // 2. Full uncached bloom frame
         let start2 = Instant::now();
         for _ in 0..40 {
             render_wheel_into(&mut pm, &bloom_state, &cfg, scale);
@@ -929,7 +1053,7 @@ fn run_render_benchmark() {
     }
 }
 
-/// Renders high-DPI PNG previews of all 7 signature themes & Studio tabs for visual QA.
+/// Renders high-DPI PNG previews of all 7 signature themes, all 4 Studio tabs, min/max layouts & Tray Popup.
 fn export_visual_previews(out_dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
     let mut cfg = OrbitzConfig::default();
@@ -973,17 +1097,27 @@ fn export_visual_previews(out_dir: &Path) -> Result<(), String> {
     cfg.general.theme = ThemeId::Astral01;
     orbitz_studio::export_studio_preview(
         &cfg,
-        orbitz_studio::StudioTab::AppsWheel,
+        orbitz_studio::StudioTab::WheelSlots,
         &out_dir.join("studio_tab1_apps.png"),
     )?;
     orbitz_studio::export_studio_preview(
         &cfg,
-        orbitz_studio::StudioTab::ShortcutTheme,
+        orbitz_studio::StudioTab::ThemesLook,
         &out_dir.join("studio_tab2_shortcut.png"),
+    )?;
+    orbitz_studio::export_studio_preview(
+        &cfg,
+        orbitz_studio::StudioTab::Triggers,
+        &out_dir.join("studio_tab3_triggers.png"),
+    )?;
+    orbitz_studio::export_studio_preview(
+        &cfg,
+        orbitz_studio::StudioTab::Preferences,
+        &out_dir.join("studio_tab4_prefs.png"),
     )?;
     orbitz_studio::export_studio_preview_sized(
         &cfg,
-        orbitz_studio::StudioTab::AppsWheel,
+        orbitz_studio::StudioTab::WheelSlots,
         1920.0,
         1040.0,
         1.0,

@@ -2,24 +2,35 @@ use crate::make_paint;
 use orbitz_core::ColorRgba;
 use tiny_skia::{LineCap, LineJoin, PathBuilder, Pixmap, Stroke, Transform};
 
-/// All built-in tactical vector icon names available for radial slices.
+/// 24 crisp built-in tactical vector icons organized cleanly (8 x 3 grid in Orbitz Studio).
 pub const AVAILABLE_ICONS: &[&str] = &[
+    // Row 1: Media & Launcher
     "grid",
-    "camera",
-    "clipboard",
-    "spark",
-    "maximize",
-    "sliders",
-    "music",
     "play",
+    "skip-forward",
+    "skip-back",
+    "volume-up",
+    "volume-down",
+    "volume-x",
+    "music",
+    // Row 2: Productivity & Web
     "globe",
     "folder",
     "terminal",
+    "clipboard",
+    "code",
+    "search",
+    "mail",
+    "home",
+    // Row 3: System & Utilities
+    "camera",
+    "sliders",
+    "spark",
     "lock",
+    "moon",
     "snap-left",
     "snap-right",
     "mic-off",
-    "clock",
 ];
 
 /// Draws a crisp built-in monochrome tactical vector icon centered at `(cx, cy)`
@@ -45,7 +56,11 @@ pub fn draw_icon(pixmap: &mut Pixmap, name: &str, cx: f32, cy: f32, size: f32, c
             pb.push_circle(ox + 0.74 * size, oy + 0.68 * size, 0.11 * size);
         }
         "play" => {
-            p(&mut pb, &[(0.24, 0.16), (0.84, 0.50), (0.24, 0.84), (0.24, 0.16)]);
+            p(&mut pb, &[(0.26, 0.16), (0.84, 0.50), (0.26, 0.84), (0.26, 0.16)]);
+        }
+        "pause" => {
+            p(&mut pb, &[(0.28, 0.18), (0.28, 0.82)]);
+            p(&mut pb, &[(0.72, 0.18), (0.72, 0.82)]);
         }
         "skip-forward" => {
             p(&mut pb, &[(0.18, 0.20), (0.64, 0.50), (0.18, 0.80), (0.18, 0.20)]);
@@ -90,6 +105,27 @@ pub fn draw_icon(pixmap: &mut Pixmap, name: &str, cx: f32, cy: f32, size: f32, c
             p(&mut pb, &[(0.24, 0.36), (0.44, 0.52), (0.24, 0.68)]);
             p(&mut pb, &[(0.52, 0.68), (0.76, 0.68)]);
         }
+        "code" => {
+            p(&mut pb, &[(0.32, 0.26), (0.10, 0.50), (0.32, 0.74)]);
+            p(&mut pb, &[(0.68, 0.26), (0.90, 0.50), (0.68, 0.74)]);
+            p(&mut pb, &[(0.56, 0.18), (0.44, 0.82)]);
+        }
+        "search" => {
+            pb.push_circle(ox + 0.44 * size, oy + 0.44 * size, 0.28 * size);
+            p(&mut pb, &[(0.65, 0.65), (0.88, 0.88)]);
+        }
+        "mail" => {
+            p(&mut pb, &[(0.10, 0.22), (0.90, 0.22), (0.90, 0.78), (0.10, 0.78), (0.10, 0.22)]);
+            p(&mut pb, &[(0.12, 0.26), (0.50, 0.56), (0.88, 0.26)]);
+        }
+        "home" => {
+            p(&mut pb, &[(0.12, 0.48), (0.50, 0.14), (0.88, 0.48)]);
+            p(&mut pb, &[(0.22, 0.42), (0.22, 0.84), (0.78, 0.84), (0.78, 0.42)]);
+            p(&mut pb, &[(0.42, 0.84), (0.42, 0.58), (0.58, 0.58), (0.58, 0.84)]);
+        }
+        "moon" => {
+            p(&mut pb, &[(0.64, 0.16), (0.42, 0.22), (0.26, 0.38), (0.22, 0.58), (0.30, 0.76), (0.48, 0.86), (0.70, 0.84), (0.84, 0.70), (0.64, 0.70), (0.50, 0.58), (0.48, 0.38), (0.64, 0.16)]);
+        }
         "mic-off" => {
             p(&mut pb, &[(0.38, 0.16), (0.62, 0.16), (0.62, 0.54), (0.38, 0.54), (0.38, 0.16)]);
             p(&mut pb, &[(0.24, 0.48), (0.24, 0.62), (0.38, 0.74), (0.62, 0.74), (0.76, 0.62), (0.76, 0.48)]);
@@ -109,7 +145,6 @@ pub fn draw_icon(pixmap: &mut Pixmap, name: &str, cx: f32, cy: f32, size: f32, c
             p(&mut pb, &[(0.12, 0.24), (0.42, 0.24), (0.52, 0.34), (0.88, 0.34), (0.88, 0.80), (0.12, 0.80), (0.12, 0.24)]);
         }
         "grid" => {
-            // 4-tile app launcher grid
             p(&mut pb, &[(0.14, 0.14), (0.42, 0.14), (0.42, 0.42), (0.14, 0.42), (0.14, 0.14)]);
             p(&mut pb, &[(0.58, 0.14), (0.86, 0.14), (0.86, 0.42), (0.58, 0.42), (0.58, 0.14)]);
             p(&mut pb, &[(0.14, 0.58), (0.42, 0.58), (0.42, 0.86), (0.14, 0.86), (0.14, 0.58)]);
@@ -146,8 +181,78 @@ pub fn draw_icon(pixmap: &mut Pixmap, name: &str, cx: f32, cy: f32, size: f32, c
             p(&mut pb, &[(0.32, 0.46), (0.32, 0.26), (0.42, 0.16), (0.58, 0.16), (0.68, 0.26), (0.68, 0.46)]);
             p(&mut pb, &[(0.50, 0.60), (0.50, 0.74)]);
         }
+        "keyboard" => {
+            p(&mut pb, &[(0.10, 0.24), (0.90, 0.24), (0.90, 0.76), (0.10, 0.76), (0.10, 0.24)]);
+            p(&mut pb, &[(0.24, 0.40), (0.32, 0.40)]);
+            p(&mut pb, &[(0.46, 0.40), (0.54, 0.40)]);
+            p(&mut pb, &[(0.68, 0.40), (0.76, 0.40)]);
+            p(&mut pb, &[(0.28, 0.60), (0.72, 0.60)]);
+        }
+        "palette" => {
+            pb.push_circle(cx, cy, 0.38 * size);
+            pb.push_circle(ox + 0.34 * size, oy + 0.38 * size, 0.06 * size);
+            pb.push_circle(ox + 0.56 * size, oy + 0.32 * size, 0.06 * size);
+            pb.push_circle(ox + 0.68 * size, oy + 0.52 * size, 0.06 * size);
+            pb.push_circle(ox + 0.44 * size, oy + 0.66 * size, 0.07 * size);
+        }
+        "wheel" => {
+            pb.push_circle(cx, cy, 0.38 * size);
+            pb.push_circle(cx, cy, 0.14 * size);
+            p(&mut pb, &[(0.50, 0.12), (0.50, 0.36)]);
+            p(&mut pb, &[(0.50, 0.64), (0.50, 0.88)]);
+            p(&mut pb, &[(0.12, 0.50), (0.36, 0.50)]);
+            p(&mut pb, &[(0.64, 0.50), (0.88, 0.50)]);
+        }
+        "x" => {
+            p(&mut pb, &[(0.24, 0.24), (0.76, 0.76)]);
+            p(&mut pb, &[(0.76, 0.24), (0.24, 0.76)]);
+        }
+        "back" => {
+            p(&mut pb, &[(0.78, 0.50), (0.22, 0.50)]);
+            p(&mut pb, &[(0.46, 0.24), (0.22, 0.50), (0.46, 0.76)]);
+        }
+        "layers" | "submenu" => {
+            p(&mut pb, &[(0.50, 0.16), (0.88, 0.36), (0.50, 0.56), (0.12, 0.36), (0.50, 0.16)]);
+            p(&mut pb, &[(0.12, 0.56), (0.50, 0.76), (0.88, 0.56)]);
+        }
+        "bolt" => {
+            p(&mut pb, &[(0.56, 0.12), (0.24, 0.54), (0.50, 0.54), (0.44, 0.88), (0.76, 0.46), (0.50, 0.46), (0.56, 0.12)]);
+        }
+        "rotate-ccw" => {
+            p(
+                &mut pb,
+                &[
+                    (0.24, 0.34),
+                    (0.36, 0.20),
+                    (0.56, 0.18),
+                    (0.74, 0.28),
+                    (0.82, 0.46),
+                    (0.78, 0.66),
+                    (0.64, 0.80),
+                    (0.44, 0.82),
+                    (0.26, 0.72),
+                ],
+            );
+            p(&mut pb, &[(0.18, 0.18), (0.22, 0.38), (0.42, 0.34)]);
+        }
+        "rotate-cw" => {
+            p(
+                &mut pb,
+                &[
+                    (0.76, 0.34),
+                    (0.64, 0.20),
+                    (0.44, 0.18),
+                    (0.26, 0.28),
+                    (0.18, 0.46),
+                    (0.22, 0.66),
+                    (0.36, 0.80),
+                    (0.56, 0.82),
+                    (0.74, 0.72),
+                ],
+            );
+            p(&mut pb, &[(0.82, 0.18), (0.78, 0.38), (0.58, 0.34)]);
+        }
         _ => {
-            // Signature tactical diamond-spark fallback
             p(&mut pb, &[(0.50, 0.12), (0.62, 0.38), (0.88, 0.50), (0.62, 0.62), (0.50, 0.88), (0.38, 0.62), (0.12, 0.50), (0.38, 0.38), (0.50, 0.12)]);
         }
     }
@@ -155,7 +260,7 @@ pub fn draw_icon(pixmap: &mut Pixmap, name: &str, cx: f32, cy: f32, size: f32, c
     if let Some(path) = pb.finish() {
         let paint = make_paint(color);
         let stroke = Stroke {
-            width: (size * 0.082).clamp(1.5, 4.2),
+            width: (size * 0.082).clamp(1.45, 4.2),
             line_cap: LineCap::Round,
             line_join: LineJoin::Round,
             ..Default::default()

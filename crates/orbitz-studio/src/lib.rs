@@ -1,66 +1,88 @@
 mod draw;
 mod util;
+mod views;
+mod widgets;
 
 use draw::{
-    blit_pixmap_over, draw_dot, draw_rounded_box, draw_section_label, draw_tag_pill, fill_rect,
+    blit_pixmap_over, copy_opaque_subrect, draw_dot, draw_machined_box, draw_rounded_box,
+    draw_section_header, draw_tag_pill, draw_viewport_backdrop, fill_rect,
 };
 use orbitz_audio::SfxEngine;
-use orbitz_core::fsm::{SfxCue, WHEEL_HALF_EXTENT, WHEEL_SURFACE_LOGICAL_SIZE};
-use orbitz_core::geometry::{MonitorRect, Point2D};
+use orbitz_core::fsm::SfxCue;
+use orbitz_core::geometry::{MonitorRect, Point2D, polar_from_center, sector_index};
 use orbitz_core::{
-    ActionConfig, ColorRgba, GestureCommand, GestureEvent, GestureFsm, OrbitzConfig, SliceConfig,
-    ThemeId, ThemeSpec, TriggerMode,
+    ActionConfig, ColorRgba, ConfirmAction, GestureCommand, GestureEvent, GestureFsm, MediaAction,
+    OrbitzConfig, SliceConfig, SystemAction, ThemeId, ThemeSpec, TriggerMode, WheelViewMode,
 };
+use orbitz_platform::actions::execute_action_standalone;
+use orbitz_platform::ipc::{IpcCommand, send_ipc_command, try_acquire_studio_instance};
 use orbitz_render::{
-    AVAILABLE_ICONS, FontFace, Pixmap, TextAlign, draw_icon, draw_text_styled,
-    render_app_logo_pixmap, render_app_logo_rgba, render_wheel_into, wheel_pixmap_dimensions,
+    AVAILABLE_ICONS, FontFace, Pixmap, TextAlign, draw_icon, draw_text_clipped, draw_text_styled,
+    fit_text_to_width, measure_text_styled, render_app_logo_pixmap, render_app_logo_rgba,
+    render_wheel_into, wheel_pixmap_dimensions_for_config,
 };
 use softbuffer::{Context, Surface};
+use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tiny_skia::Color;
 use util::{
-    compass_dir_label, domain_label_from_url, logical_key_to_token, read_system_clipboard_text,
-    truncate_left,
+    TextEditCursor, char_to_byte, compass_dir_label, domain_label_from_url, key_event_to_token,
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, KeyEvent, Modifiers, MouseButton, WindowEvent};
+use winit::event::{ElementState, KeyEvent, Modifiers, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
-use winit::window::{Icon as WinitIcon, Window, WindowId};
+use winit::window::{CursorIcon, Icon as WinitIcon, Window, WindowId};
 
-const DEFAULT_W: f32 = 1100.0;
-const DEFAULT_H: f32 = 680.0;
+const DEFAULT_W: f32 = 1180.0;
+const DEFAULT_H: f32 = 720.0;
 const MIN_W: f32 = 900.0;
 const MIN_H: f32 = 590.0;
-const HEADER_H: f32 = 58.0;
-const FOOTER_H: f32 = 34.0;
+const TOPBAR_H: f32 = 56.0;
+const FOOTER_H: f32 = 28.0;
 
-// Calm Linear / Teenage Engineering matte neutral palette (60-30-10 restraint)
-const BG_CANVAS: ColorRgba = ColorRgba::rgb(0x0B, 0x0D, 0x11);
-const BG_PANEL: ColorRgba = ColorRgba::rgb(0x10, 0x13, 0x1A);
-const BG_CARD: ColorRgba = ColorRgba::rgb(0x15, 0x19, 0x22);
-const BG_CARD_HOVER: ColorRgba = ColorRgba::rgb(0x1B, 0x21, 0x2D);
-const BG_INPUT: ColorRgba = ColorRgba::rgb(0x0D, 0x10, 0x16);
-const BORDER_SUBTLE: ColorRgba = ColorRgba::rgb(0x22, 0x28, 0x36);
-const BORDER_HOVER: ColorRgba = ColorRgba::rgb(0x36, 0x40, 0x54);
-const TEXT_PRIMARY: ColorRgba = ColorRgba::rgb(0xF3, 0xF5, 0xF9);
-const TEXT_SECONDARY: ColorRgba = ColorRgba::rgb(0x92, 0x9C, 0xAE);
-const TEXT_MUTED: ColorRgba = ColorRgba::rgb(0x5E, 0x67, 0x78);
+// True anodized carbon-graphite & warm alabaster hardware chassis palette (zero generic Tailwind blue-slate!)
+const BG_CANVAS: ColorRgba = ColorRgba::rgb(0x09, 0x0A, 0x0C);
+const BG_SIDEBAR: ColorRgba = ColorRgba::rgb(0x0D, 0x0E, 0x11);
+const BG_PANEL: ColorRgba = ColorRgba::rgb(0x10, 0x12, 0x15);
+const BG_CARD: ColorRgba = ColorRgba::rgb(0x16, 0x18, 0x1D);
+const BG_CARD_HOVER: ColorRgba = ColorRgba::rgb(0x1E, 0x21, 0x28);
+const BG_INPUT: ColorRgba = ColorRgba::rgb(0x08, 0x09, 0x0B);
+const BORDER_SUBTLE: ColorRgba = ColorRgba::rgb(0x23, 0x26, 0x2E);
+const BORDER_HOVER: ColorRgba = ColorRgba::rgb(0x39, 0x3F, 0x4C);
+const TEXT_PRIMARY: ColorRgba = ColorRgba::rgb(0xF2, 0xF0, 0xEB);
+const TEXT_SECONDARY: ColorRgba = ColorRgba::rgb(0x9A, 0x9E, 0xA8);
+const TEXT_MUTED: ColorRgba = ColorRgba::rgb(0x61, 0x66, 0x70);
+const DANGER_COL: ColorRgba = ColorRgba::rgb(0xF2, 0x5F, 0x5C);
+const SUCCESS_COL: ColorRgba = ColorRgba::rgb(0x2E, 0xCC, 0x8F);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StudioTab {
-    AppsWheel,
-    ShortcutTheme,
+    WheelSlots,
+    ThemesLook,
+    Triggers,
+    Preferences,
+}
+
+impl StudioTab {
+    const ALL: [(Self, &'static str, &'static str); 4] = [
+        (Self::WheelSlots, "Wheel Slots", "wheel"),
+        (Self::ThemesLook, "Themes & Look", "palette"),
+        (Self::Triggers, "Triggers", "keyboard"),
+        (Self::Preferences, "Preferences", "sliders"),
+    ];
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::enum_variant_names)]
 enum TextFieldId {
     SliceLabel,
     SliceTarget,
+    SliceArgs,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,26 +92,41 @@ enum RecordTarget {
     SliceHotkey,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct HitRect {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    action: HitAction,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum SliceActionKind {
+    App,
+    Url,
+    Folder,
+    Hotkey,
+    Media,
+    Snippet,
+    System,
+    SubMenu,
 }
 
-impl HitRect {
-    fn contains(&self, px: f32, py: f32) -> bool {
-        px >= self.x && px <= self.x + self.w && py >= self.y && py <= self.y + self.h
+impl SliceActionKind {
+    fn from_action(a: &ActionConfig) -> Self {
+        match a {
+            ActionConfig::LaunchApp { .. } => Self::App,
+            ActionConfig::OpenUrl { .. } => Self::Url,
+            ActionConfig::OpenFolder { .. } => Self::Folder,
+            ActionConfig::Hotkey { .. } => Self::Hotkey,
+            ActionConfig::Media { .. } => Self::Media,
+            ActionConfig::Snippet { .. } => Self::Snippet,
+            ActionConfig::System { .. } => Self::System,
+            ActionConfig::SubMenu { .. } => Self::SubMenu,
+        }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SliderId {
+    WheelScale,
     Deadzone,
     WheelRadius,
     SfxVolume,
+    FlickMs,
+    FlickDist,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -99,11 +136,13 @@ struct SliderHit {
     w: f32,
     h: f32,
     id: SliderId,
+    disabled: bool,
 }
 
 impl SliderHit {
     fn contains(&self, px: f32, py: f32) -> bool {
-        px >= self.x - 8.0
+        !self.disabled
+            && px >= self.x - 8.0
             && px <= self.x + self.w + 8.0
             && py >= self.y - 8.0
             && py <= self.y + self.h + 8.0
@@ -114,12 +153,20 @@ impl SliderHit {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SliceActionKind {
-    App,
-    Url,
-    Folder,
-    Hotkey,
+#[derive(Debug, Clone, Copy)]
+struct HitRect {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    action: HitAction,
+    is_text: bool,
+}
+
+impl HitRect {
+    fn contains(&self, px: f32, py: f32) -> bool {
+        px >= self.x && px <= self.x + self.w && py >= self.y && py <= self.y + self.h
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,38 +174,53 @@ enum HitAction {
     SwitchTab(StudioTab),
     SelectSlice(usize),
     AddSlice,
+    DuplicateSlice,
     DeleteSlice,
-    MoveSliceUp,
-    MoveSliceDown,
+    RotateLeft,
+    RotateRight,
+    EnterSubMenu(usize),
+    ExitSubMenu,
     SetSliceKind(SliceActionKind),
+    SetMediaAction(MediaAction),
+    SetSystemAction(SystemAction),
+    ToggleSnippetRestore,
     FocusTextField(TextFieldId),
     BrowseTarget,
     StartRecording(RecordTarget),
+    ClearFallbackTrigger,
+    SetPresetTarget(bool), // true = primary, false = fallback
+    SelectTriggerPreset(usize),
     AssignIcon(usize),
     SelectTheme(ThemeId),
-    SelectTriggerPreset(usize),
     SelectMode(TriggerMode),
+    SelectConfirm(ConfirmAction),
     ToggleCompass,
+    ToggleActionPill,
+    ToggleCursorTether,
     ToggleSfx,
+    ToggleStartAtLogin,
+    ToggleAutoSave,
+    TogglePreviewBg(bool), // true = light bg, false = dark bg
+    TestSelectedAction,
+    OpenConfigFolder,
     OpenConfigFile,
+    ResetDefaults,
+    Undo,
     SaveConfig,
 }
 
-/// Dynamic responsive layout metrics recalculated cleanly for any window size & DPI!
+/// Clean Top-Bar + 2-Column responsive layout: Top Navigation Header | Scrollable Left Inspector | Right Interactive Wheel Stage.
 #[derive(Debug, Clone, Copy)]
 struct ResponsiveLayout {
     w: f32,
     h: f32,
-    pad: f32,
-    left_w: f32,
-    left_x: f32,
-    top_y: f32,
+    body_y: f32,
+    insp_x: f32,
+    insp_w: f32,
+    insp_h: f32,
+    insp_pad: f32,
     content_w: f32,
-    col_gap: f32,
-    col_w: f32,
     stage_x: f32,
-    stage_y: f32,
-    stage_w: f32,
     stage_h: f32,
     card_x: f32,
     card_y: f32,
@@ -170,49 +232,58 @@ struct ResponsiveLayout {
 }
 
 impl ResponsiveLayout {
-    fn compute(w: f32, h: f32) -> Self {
+    fn compute(w: f32, h: f32, surface_logical_size: f32, wheel_scale: f32) -> Self {
         let w = w.max(MIN_W);
         let h = h.max(MIN_H);
-        let pad = if w >= 1280.0 { 28.0 } else { 22.0 };
-        let body_h = (h - HEADER_H - FOOTER_H).max(360.0);
+        let body_y = TOPBAR_H;
+        let body_h = (h - body_y - FOOTER_H).max(400.0);
 
-        // True balanced 50/50 split on all screen sizes (never leaves a giant empty right void!)
-        let left_w = (w * 0.50).clamp(468.0, (w - 420.0).max(468.0));
-        let content_w = (left_w - pad * 2.0).min(680.0);
-        let left_x = ((left_w - content_w) * 0.5).max(pad);
-        let top_y = HEADER_H + ((body_h - 562.0) * 0.38).clamp(18.0, 128.0);
-        let col_gap = 10.0;
-        let col_w = (content_w - col_gap) * 0.5;
+        // Balanced 2-column split from 900x590 all the way to 1920x1080 / 2560x1440 / 4K fullscreen!
+        let insp_w = (w * 0.44).clamp(430.0, 680.0);
+        let insp_x = 0.0;
+        let insp_pad = if insp_w >= 580.0 {
+            28.0
+        } else if insp_w >= 480.0 {
+            22.0
+        } else {
+            18.0
+        };
+        let content_w = (insp_w - insp_pad * 2.0 - 8.0).max(320.0);
 
-        let stage_x = left_w;
-        let stage_y = HEADER_H;
-        let stage_w = (w - stage_x).max(340.0);
+        let stage_x = insp_x + insp_w;
+        let stage_w = (w - stage_x).max(380.0);
         let stage_h = body_h;
 
-        // Centered proportional Live Preview frame inside the right pane
-        let card_w = (stage_w - pad * 2.0).clamp(360.0, 680.0);
-        let card_h = (stage_h - pad * 2.0).clamp(420.0, 680.0);
+        // Full-bleed precision viewport card fills the entire right workspace cleanly (ZERO giant empty black void!)
+        let stage_pad = if stage_w >= 720.0 { 20.0 } else { 14.0 };
+        let card_w = (stage_w - stage_pad * 2.0).max(340.0);
+        let card_h = (stage_h - stage_pad * 2.0).max(400.0);
         let card_x = stage_x + (stage_w - card_w) * 0.5;
-        let card_y = stage_y + (stage_h - card_h) * 0.5;
+        let card_y = body_y + (stage_h - card_h) * 0.5;
 
+        let vp_hdr_h = 47.0;
+        let vp_ftr_h = 30.0;
+        let vp_inner_h = (card_h - vp_hdr_h - vp_ftr_h).max(200.0);
         let wheel_cx = card_x + card_w * 0.5;
-        let wheel_cy = card_y + card_h * 0.52;
-        let avail = (card_w - 40.0).min(card_h - 108.0).max(260.0);
-        let wheel_fit = (avail / WHEEL_SURFACE_LOGICAL_SIZE).clamp(0.75, 1.24);
+        let wheel_cy = card_y + vp_hdr_h + vp_inner_h * 0.5;
+        let avail = (card_w - 48.0).min(vp_inner_h - 24.0).max(240.0);
+        // Cap preview wheel scale cleanly so 1080p/1440p/4K fullscreen stays crisp & 60 FPS fluid!
+        let max_fit = (avail / surface_logical_size.max(320.0)).clamp(0.50, 1.32);
+        // Anchor 100% scale cleanly with visual headroom so dragging Wheel Size (60%-160%)
+        // visibly shrinks and grows the live wheel right inside the viewport!
+        let base_100_fit = (max_fit * 0.80).min(1.04);
+        let wheel_fit = (base_100_fit * wheel_scale.clamp(0.60, 1.60)).clamp(0.38, max_fit);
 
         Self {
             w,
             h,
-            pad,
-            left_w,
-            left_x,
-            top_y,
+            body_y,
+            insp_x,
+            insp_w,
+            insp_h: body_h,
+            insp_pad,
             content_w,
-            col_gap,
-            col_w,
             stage_x,
-            stage_y,
-            stage_w,
             stage_h,
             card_x,
             card_y,
@@ -227,8 +298,12 @@ impl ResponsiveLayout {
 
 const TRIGGER_PRESETS: [&str; 4] = ["Mouse4", "Mouse5", "Alt+Q", "Ctrl+Space"];
 
-/// Launches the transient `Orbitz Studio` responsive visual configurator window.
+/// Launches the single-instance transient `Orbitz Studio` spatial visual configurator.
 pub fn run_studio(config_path: PathBuf) -> Result<(), String> {
+    let Some(_instance_guard) = try_acquire_studio_instance() else {
+        // Another Orbitz Studio is already open (and we just focused it!).
+        return Ok(());
+    };
     let cfg = OrbitzConfig::load_or_create(&config_path).map_err(|e| e.to_string())?;
     let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
     event_loop.set_control_flow(ControlFlow::Wait);
@@ -237,7 +312,7 @@ pub fn run_studio(config_path: PathBuf) -> Result<(), String> {
     event_loop.run_app(&mut app).map_err(|e| e.to_string())
 }
 
-/// Renders a crisp HiDPI PNG screenshot of Orbitz Studio at default `1100x680` (for visual QA & docs).
+/// Renders a crisp HiDPI PNG screenshot of Orbitz Studio at default `1180x720`.
 pub fn export_studio_preview(
     cfg: &OrbitzConfig,
     tab: StudioTab,
@@ -255,13 +330,23 @@ pub fn export_studio_preview_sized(
     scale: f32,
     out_path: &Path,
 ) -> Result<(), String> {
-    let mut app = StudioApp::new(PathBuf::from("orbitz.toml"), cfg.clone());
+    let mut preview_cfg = cfg.clone();
+    preview_cfg.general.auto_save = false;
+    let mut app = StudioApp::new(
+        std::env::temp_dir().join("orbitz-studio-preview.toml"),
+        preview_cfg,
+    );
     app.tab = tab;
-    let layout = ResponsiveLayout::compute(width, height);
+    let layout = ResponsiveLayout::compute(
+        width,
+        height,
+        app.cfg.wheel.surface_logical_size(),
+        app.cfg.wheel.scale,
+    );
     app.recenter_preview_fsm(layout);
     app.preview_fsm.handle(
         GestureEvent::PointerMoved {
-            cursor: Point2D::new(layout.wheel_cx + 84.0, layout.wheel_cy - 48.0),
+            cursor: Point2D::new(layout.wheel_cx + 86.0, layout.wheel_cy - 54.0),
             now_ms: 40,
         },
         &app.cfg,
@@ -285,20 +370,35 @@ pub fn export_studio_preview_sized(
 struct StudioApp {
     config_path: PathBuf,
     cfg: OrbitzConfig,
+    undo_stack: Vec<OrbitzConfig>,
+    draft_cache: HashMap<(Option<usize>, usize, SliceActionKind), ActionConfig>,
     tab: StudioTab,
+    editing_submenu: Option<usize>,
     selected_slice: usize,
     focused_field: Option<TextFieldId>,
+    text_cursor: TextEditCursor,
     recording: Option<RecordTarget>,
+    preset_for_primary: bool,
+    preview_light_bg: bool,
+    confirm_reset_armed: bool,
+    scroll_y: f32,
+    max_scroll: f32,
     modifiers: Modifiers,
     unsaved: bool,
+    auto_save_due: Option<Instant>,
     window: Option<Rc<Window>>,
     surface: Option<Surface<Rc<Window>, Rc<Window>>>,
     surface_size: (u32, u32),
     canvas_pm: Option<Pixmap>,
     wheel_pm: Option<Pixmap>,
     logo_pm: Option<Pixmap>,
+    stage_bg_pm: Option<Pixmap>,
+    stage_bg_key: (u32, u32, bool, ColorRgba),
+    present_rgb_cache: Vec<u32>,
     ui_dirty: bool,
     last_hovered_hit: Option<usize>,
+    last_cursor_icon: CursorIcon,
+    cursor_in_stage: bool,
     last_redraw_at: Instant,
     layout: ResponsiveLayout,
     preview_fsm: GestureFsm,
@@ -312,40 +412,147 @@ struct StudioApp {
     last_frame: Instant,
 }
 
+impl Drop for StudioApp {
+    fn drop(&mut self) {
+        if self.recording.is_some() {
+            let _ = send_ipc_command(&IpcCommand::SuspendHooks(false));
+        }
+        if self.unsaved && self.cfg.general.auto_save {
+            let _ = self.cfg.save_to_path(&self.config_path);
+        }
+    }
+}
+
 impl StudioApp {
     fn new(config_path: PathBuf, cfg: OrbitzConfig) -> Self {
-        let layout = ResponsiveLayout::compute(DEFAULT_W, DEFAULT_H);
+        let layout = ResponsiveLayout::compute(
+            DEFAULT_W,
+            DEFAULT_H,
+            cfg.wheel.surface_logical_size(),
+            cfg.wheel.scale,
+        );
         let mut app = Self {
             config_path,
             cfg,
-            tab: StudioTab::AppsWheel,
+            undo_stack: Vec::with_capacity(32),
+            draft_cache: HashMap::new(),
+            tab: StudioTab::WheelSlots,
+            editing_submenu: None,
             selected_slice: 0,
             focused_field: None,
+            text_cursor: TextEditCursor::default(),
             recording: None,
+            preset_for_primary: true,
+            preview_light_bg: false,
+            confirm_reset_armed: false,
+            scroll_y: 0.0,
+            max_scroll: 0.0,
             modifiers: Modifiers::default(),
             unsaved: false,
+            auto_save_due: None,
             window: None,
             surface: None,
             surface_size: (0, 0),
             canvas_pm: None,
             wheel_pm: None,
             logo_pm: None,
+            stage_bg_pm: None,
+            stage_bg_key: (0, 0, false, ColorRgba::rgb(0, 0, 0)),
+            present_rgb_cache: Vec::new(),
             ui_dirty: true,
             last_hovered_hit: None,
+            last_cursor_icon: CursorIcon::Default,
+            cursor_in_stage: false,
             last_redraw_at: Instant::now() - Duration::from_secs(1),
             layout,
             preview_fsm: GestureFsm::new(),
             sfx: SfxEngine::spawn(),
             cursor_logical: Point2D::new(layout.wheel_cx, layout.wheel_cy),
             dragging_slider: None,
-            hits: Vec::with_capacity(64),
-            sliders: Vec::with_capacity(6),
-            status_banner: "Select a slot to customize, then click Save Changes.".to_string(),
+            hits: Vec::with_capacity(96),
+            sliders: Vec::with_capacity(8),
+            status_banner: "Click any slice on the Live Preview wheel to customize it.".to_string(),
             start_time: Instant::now(),
             last_frame: Instant::now(),
         };
         app.recenter_preview_fsm(layout);
         app
+    }
+
+    fn active_slices(&self) -> &[SliceConfig] {
+        if let Some(parent_idx) = self.editing_submenu
+            && let Some(SliceConfig {
+                action: ActionConfig::SubMenu { items },
+                ..
+            }) = self.cfg.slices.get(parent_idx)
+        {
+            return items.as_slice();
+        }
+        self.cfg.slices.as_slice()
+    }
+
+    fn active_slices_mut(&mut self) -> &mut Vec<SliceConfig> {
+        let valid_sub = self.editing_submenu.filter(|&p| {
+            p < self.cfg.slices.len()
+                && matches!(self.cfg.slices[p].action, ActionConfig::SubMenu { .. })
+        });
+        if let Some(parent_idx) = valid_sub {
+            match &mut self.cfg.slices[parent_idx].action {
+                ActionConfig::SubMenu { items } => items,
+                _ => unreachable!(),
+            }
+        } else {
+            self.editing_submenu = None;
+            &mut self.cfg.slices
+        }
+    }
+
+    fn push_undo_snapshot(&mut self) {
+        if self.undo_stack.len() >= 30 {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(self.cfg.clone());
+    }
+
+    fn mark_mutated(&mut self, banner: impl Into<String>) {
+        self.unsaved = true;
+        self.ui_dirty = true;
+        self.confirm_reset_armed = false;
+        self.status_banner = banner.into();
+        if self.cfg.general.auto_save {
+            self.auto_save_due = Some(Instant::now() + Duration::from_millis(260));
+        }
+    }
+
+    fn save_now(&mut self, silent: bool) {
+        self.auto_save_due = None;
+        match self.cfg.save_to_path(&self.config_path) {
+            Ok(()) => {
+                self.unsaved = false;
+                if !silent {
+                    self.status_banner = "Saved — changes are live on the radial wheel.".to_string();
+                    self.sfx.play(
+                        SfxCue::Confirm,
+                        self.cfg.general.sfx_enabled,
+                        self.cfg.general.sfx_volume,
+                    );
+                }
+            }
+            Err(err) => {
+                self.status_banner = format!("Save error: {err}");
+            }
+        }
+        self.ui_dirty = true;
+    }
+
+    fn set_recording(&mut self, next: Option<RecordTarget>) {
+        let was_rec = self.recording.is_some();
+        let now_rec = next.is_some();
+        self.recording = next;
+        if was_rec != now_rec {
+            // Suspend daemon global hooks while recording so Mouse4/Alt+Q never trigger the wheel!
+            let _ = send_ipc_command(&IpcCommand::SuspendHooks(now_rec));
+        }
     }
 
     fn recenter_preview_fsm(&mut self, layout: ResponsiveLayout) {
@@ -369,47 +576,112 @@ impl StudioApp {
     }
 
     fn current_slice_kind(&self) -> SliceActionKind {
-        match self.cfg.slices.get(self.selected_slice).map(|s| &s.action) {
-            Some(ActionConfig::LaunchApp { .. }) => SliceActionKind::App,
-            Some(ActionConfig::OpenUrl { .. }) => SliceActionKind::Url,
-            Some(ActionConfig::OpenFolder { .. }) => SliceActionKind::Folder,
-            Some(ActionConfig::Hotkey { .. }) => SliceActionKind::Hotkey,
-            None => SliceActionKind::App,
+        self.active_slices()
+            .get(self.selected_slice)
+            .map(|s| SliceActionKind::from_action(&s.action))
+            .unwrap_or(SliceActionKind::App)
+    }
+
+    fn current_field_text(&self, field: TextFieldId) -> String {
+        let Some(sl) = self.active_slices().get(self.selected_slice) else {
+            return String::new();
+        };
+        match field {
+            TextFieldId::SliceLabel => sl.label.clone(),
+            TextFieldId::SliceTarget => sl.action.target_display(),
+            TextFieldId::SliceArgs => sl.action.args_display(),
+        }
+    }
+
+    fn set_field_text(&mut self, field: TextFieldId, value: String) {
+        let idx = self.selected_slice;
+        let slices = self.active_slices_mut();
+        if let Some(sl) = slices.get_mut(idx) {
+            match field {
+                TextFieldId::SliceLabel => sl.label = value,
+                TextFieldId::SliceTarget => sl.action.set_target_string(value),
+                TextFieldId::SliceArgs => sl.action.set_args_string(&value),
+            }
         }
     }
 
     fn apply_slider_value(&mut self, id: SliderId, t: f32) {
         let t = t.clamp(0.0, 1.0);
         match id {
+            SliderId::WheelScale => {
+                // Snap cleanly in 5% steps across 60%..=160%
+                let val = (0.60 + (t * 20.0).round() * 0.05).clamp(0.60, 1.60);
+                self.cfg.wheel.scale = (val * 100.0).round() / 100.0;
+                self.mark_mutated(format!(
+                    "Wheel size set to {:.0}%",
+                    self.cfg.wheel.scale * 100.0
+                ));
+            }
             SliderId::Deadzone => {
-                self.cfg.wheel.radius_inner = (24.0 + t * 34.0).round();
-                self.status_banner = format!("Center deadzone set to {:.0} px", self.cfg.wheel.radius_inner);
+                let val = (24.0 + t * 40.0).round();
+                self.cfg.wheel.radius_inner = val;
+                if self.cfg.wheel.radius_outer - self.cfg.wheel.radius_inner < 60.0 {
+                    self.cfg.wheel.radius_outer = (self.cfg.wheel.radius_inner + 60.0).min(176.0);
+                    self.cfg.wheel.radius_inner = (self.cfg.wheel.radius_outer - 60.0).max(24.0);
+                }
+                self.mark_mutated(format!(
+                    "Deadzone set to {:.0} px (ring gap {:.0} px)",
+                    self.cfg.wheel.radius_inner,
+                    self.cfg.wheel.radius_outer - self.cfg.wheel.radius_inner
+                ));
             }
             SliderId::WheelRadius => {
-                self.cfg.wheel.radius_outer = (112.0 + t * 44.0).round();
-                self.status_banner = format!("Wheel radius set to {:.0} px", self.cfg.wheel.radius_outer);
+                let val = (108.0 + t * 68.0).round();
+                self.cfg.wheel.radius_outer = val;
+                if self.cfg.wheel.radius_outer - self.cfg.wheel.radius_inner < 60.0 {
+                    self.cfg.wheel.radius_inner = (self.cfg.wheel.radius_outer - 60.0).max(24.0);
+                }
+                self.mark_mutated(format!(
+                    "Wheel radius set to {:.0} px",
+                    self.cfg.wheel.radius_outer
+                ));
             }
             SliderId::SfxVolume => {
-                self.cfg.general.sfx_volume = (t * 20.0).round() / 20.0;
-                self.status_banner = format!("Sound volume set to {:.0}%", self.cfg.general.sfx_volume * 100.0);
+                self.cfg.general.sfx_volume = ((t * 20.0).round() / 20.0).clamp(0.0, 1.0);
+                self.mark_mutated(format!(
+                    "Sound volume set to {:.0}%",
+                    self.cfg.general.sfx_volume * 100.0
+                ));
+            }
+            SliderId::FlickMs => {
+                self.cfg.wheel.expert_flick_ms = (80.0 + t * 180.0).round() as u64;
+                self.mark_mutated(format!(
+                    "Expert flick window set to {} ms",
+                    self.cfg.wheel.expert_flick_ms
+                ));
+            }
+            SliderId::FlickDist => {
+                self.cfg.wheel.expert_flick_dist = (35.0 + t * 65.0).round();
+                self.mark_mutated(format!(
+                    "Expert flick distance set to {:.0} px",
+                    self.cfg.wheel.expert_flick_dist
+                ));
             }
         }
-        self.unsaved = true;
-        self.ui_dirty = true;
     }
 
     fn apply_recorded_shortcut(&mut self, target: RecordTarget, chord: String) {
+        self.push_undo_snapshot();
         match target {
             RecordTarget::PrimaryTrigger => {
                 self.cfg.general.trigger = chord.clone();
-                self.status_banner = format!("Primary trigger updated to {}", chord.to_uppercase());
+                self.set_recording(None);
+                self.mark_mutated(format!("Primary trigger set to {}", chord.to_uppercase()));
             }
             RecordTarget::FallbackTrigger => {
                 self.cfg.general.fallback_trigger = chord.clone();
-                self.status_banner = format!("Fallback trigger updated to {}", chord.to_uppercase());
+                self.set_recording(None);
+                self.mark_mutated(format!("Fallback trigger set to {}", chord.to_uppercase()));
             }
             RecordTarget::SliceHotkey => {
-                if let Some(slice) = self.cfg.slices.get_mut(self.selected_slice) {
+                let idx = self.selected_slice;
+                let slices = self.active_slices_mut();
+                if let Some(slice) = slices.get_mut(idx) {
                     slice.action = ActionConfig::Hotkey {
                         keys: chord
                             .split('+')
@@ -417,17 +689,15 @@ impl StudioApp {
                             .filter(|s| !s.is_empty())
                             .collect(),
                     };
-                    self.status_banner = format!(
-                        "Slot {:02} shortcut updated to {}",
-                        self.selected_slice + 1,
-                        chord.to_uppercase()
-                    );
                 }
+                self.set_recording(None);
+                self.mark_mutated(format!(
+                    "Slot {:02} shortcut updated to {}",
+                    idx + 1,
+                    chord.to_uppercase()
+                ));
             }
         }
-        self.recording = None;
-        self.unsaved = true;
-        self.ui_dirty = true;
         self.sfx.play(
             SfxCue::Confirm,
             self.cfg.general.sfx_enabled,
@@ -441,92 +711,112 @@ impl StudioApp {
             SliceActionKind::App => {
                 #[cfg(target_os = "windows")]
                 let dlg = rfd::FileDialog::new()
-                    .set_title("Select Application (.exe / .lnk / .app)")
+                    .set_title("Select Application (.exe / .lnk)")
                     .add_filter("Applications & Shortcuts", &["exe", "lnk", "bat", "cmd"])
                     .add_filter("All Files", &["*"]);
                 #[cfg(not(target_os = "windows"))]
-                let dlg = rfd::FileDialog::new()
-                    .set_title("Select Application (.exe / .lnk / .app)");
+                let dlg = rfd::FileDialog::new().set_title("Select Application");
                 if let Some(path) = dlg.pick_file() {
+                    self.push_undo_snapshot();
                     let stem = path
                         .file_stem()
                         .and_then(|s| s.to_str())
-                        .unwrap_or("APP")
-                        .to_ascii_uppercase();
-                    let short_name: String = stem.chars().take(10).collect();
+                        .unwrap_or("App")
+                        .to_string();
+                    let short_name: String = stem.chars().take(16).collect();
                     let full_path = path.to_string_lossy().to_string();
-                    if let Some(slice) = self.cfg.slices.get_mut(self.selected_slice) {
-                        slice.label = short_name.clone();
+                    let idx = self.selected_slice;
+                    let slices = self.active_slices_mut();
+                    if let Some(slice) = slices.get_mut(idx) {
+                        let existing_args = match &slice.action {
+                            ActionConfig::LaunchApp { args, .. } => args.clone(),
+                            _ => vec![],
+                        };
+                        if slice.label.starts_with("Slot ") || slice.label.is_empty() {
+                            slice.label = short_name.clone();
+                        }
                         slice.action = ActionConfig::LaunchApp {
                             command: full_path,
-                            args: vec![],
+                            args: existing_args,
                         };
-                        self.unsaved = true;
-                        self.status_banner = format!("Selected application: {short_name}");
                     }
+                    self.mark_mutated(format!("Selected application: {short_name}"));
                 }
             }
             SliceActionKind::Folder => {
                 if let Some(folder) = rfd::FileDialog::new().set_title("Select Folder").pick_folder()
                 {
+                    self.push_undo_snapshot();
                     let name = folder
                         .file_name()
                         .and_then(|s| s.to_str())
-                        .unwrap_or("FOLDER")
-                        .to_ascii_uppercase();
-                    let short_name: String = name.chars().take(10).collect();
+                        .unwrap_or("Folder")
+                        .to_string();
+                    let short_name: String = name.chars().take(16).collect();
                     let full_path = folder.to_string_lossy().to_string();
-                    if let Some(slice) = self.cfg.slices.get_mut(self.selected_slice) {
-                        slice.label = short_name.clone();
+                    let idx = self.selected_slice;
+                    let slices = self.active_slices_mut();
+                    if let Some(slice) = slices.get_mut(idx) {
+                        if slice.label.starts_with("Slot ") || slice.label.is_empty() {
+                            slice.label = short_name.clone();
+                        }
                         slice.icon = "folder".to_string();
                         slice.action = ActionConfig::OpenFolder { path: full_path };
-                        self.unsaved = true;
-                        self.status_banner = format!("Selected folder: {short_name}");
                     }
+                    self.mark_mutated(format!("Selected folder: {short_name}"));
                 }
             }
             SliceActionKind::Hotkey => {
-                self.recording = Some(RecordTarget::SliceHotkey);
                 self.focused_field = None;
-                self.status_banner = "Press a shortcut key combination now (Esc to cancel)...".to_string();
+                self.set_recording(Some(RecordTarget::SliceHotkey));
+                self.status_banner =
+                    "Press any key combination now (hooks paused; Esc to cancel)...".to_string();
             }
             SliceActionKind::Url => {
-                if let Some(pasted) = read_system_clipboard_text() {
+                if let Some(pasted) = orbitz_platform::read_clipboard_text() {
                     let trimmed = pasted.trim().to_string();
                     if !trimmed.is_empty() {
-                        if let Some(slice) = self.cfg.slices.get_mut(self.selected_slice) {
+                        self.push_undo_snapshot();
+                        let idx = self.selected_slice;
+                        let mut lbl_out = String::new();
+                        let slices = self.active_slices_mut();
+                        if let Some(slice) = slices.get_mut(idx) {
                             slice.action = ActionConfig::OpenUrl {
                                 url: trimmed.clone(),
                             };
-                            slice.icon = "globe".to_string();
-                            if slice.label.starts_with("APP ") || slice.label.is_empty() {
+                            if slice.label.starts_with("Slot ") || slice.label.is_empty() {
                                 slice.label = domain_label_from_url(&trimmed);
                             }
-                            self.unsaved = true;
-                            self.status_banner = format!("Pasted URL for {}", slice.label);
+                            lbl_out = slice.label.clone();
                         }
-                    } else {
-                        self.focused_field = Some(TextFieldId::SliceTarget);
-                        self.status_banner = "Clipboard is empty — type a website URL manually.".to_string();
+                        self.mark_mutated(format!("Pasted URL for {lbl_out}"));
                     }
                 } else {
                     self.focused_field = Some(TextFieldId::SliceTarget);
-                    self.status_banner = "Type a website URL (e.g. youtube.com).".to_string();
+                    self.text_cursor.set_end(&self.current_field_text(TextFieldId::SliceTarget));
+                    self.status_banner = "Clipboard is empty — type a website URL manually.".to_string();
                 }
             }
+            _ => {}
         }
         self.ui_dirty = true;
     }
 
     fn handle_action(&mut self, action: HitAction) {
-        self.focused_field = None;
+        if !matches!(action, HitAction::FocusTextField(_)) {
+            self.focused_field = None;
+        }
         if !matches!(action, HitAction::StartRecording(_)) {
-            self.recording = None;
+            self.set_recording(None);
+        }
+        if !matches!(action, HitAction::ResetDefaults) {
+            self.confirm_reset_armed = false;
         }
 
         match action {
             HitAction::SwitchTab(tab) => {
                 self.tab = tab;
+                self.scroll_y = 0.0;
                 self.sfx.play(
                     SfxCue::Open,
                     self.cfg.general.sfx_enabled,
@@ -534,168 +824,431 @@ impl StudioApp {
                 );
             }
             HitAction::SelectSlice(idx) => {
-                if idx < self.cfg.slices.len() {
+                if idx < self.active_slices().len() {
                     self.selected_slice = idx;
-                    self.status_banner = format!(
-                        "Editing Slot {:02} ({})",
-                        idx + 1,
-                        self.cfg.slices[idx].label
-                    );
+                    let lbl = self.active_slices()[idx].label.clone();
+                    self.status_banner = format!("Editing Slot {:02} ({lbl})", idx + 1);
                 }
             }
             HitAction::AddSlice => {
-                if self.cfg.slices.len() < 8 {
-                    let num = self.cfg.slices.len() + 1;
-                    self.cfg.slices.push(SliceConfig {
-                        label: format!("APP {num}"),
+                if self.active_slices().len() < 8 {
+                    self.push_undo_snapshot();
+                    let slices = self.active_slices_mut();
+                    let num = slices.len() + 1;
+                    slices.push(SliceConfig {
+                        label: format!("Slot {num}"),
                         icon: "grid".to_string(),
                         action: ActionConfig::LaunchApp {
                             command: String::new(),
                             args: vec![],
                         },
                     });
-                    self.selected_slice = self.cfg.slices.len() - 1;
-                    self.unsaved = true;
-                    self.status_banner =
-                        format!("Added Slot {:02} — browse an app or enter a URL.", num);
+                    self.selected_slice = slices.len() - 1;
+                    self.mark_mutated(format!("Added Slot {:02}", num));
                 } else {
-                    self.status_banner = "Maximum 8 slots reached on the radial wheel.".to_string();
+                    self.status_banner = "Maximum 8 slots per wheel reached.".to_string();
+                }
+            }
+            HitAction::DuplicateSlice => {
+                if self.active_slices().len() < 8 {
+                    self.push_undo_snapshot();
+                    let idx = self.selected_slice;
+                    let slices = self.active_slices_mut();
+                    if let Some(cloned) = slices.get(idx).cloned() {
+                        let insert_at = (idx + 1).min(slices.len());
+                        slices.insert(insert_at, cloned);
+                        self.selected_slice = insert_at;
+                        self.mark_mutated("Duplicated selected slot.");
+                    }
+                } else {
+                    self.status_banner = "Maximum 8 slots per wheel reached.".to_string();
                 }
             }
             HitAction::DeleteSlice => {
-                if self.cfg.slices.len() > 2 && self.selected_slice < self.cfg.slices.len() {
-                    let removed = self.cfg.slices.remove(self.selected_slice);
-                    if self.selected_slice >= self.cfg.slices.len() {
-                        self.selected_slice = self.cfg.slices.len().saturating_sub(1);
+                let min_allowed = if self.editing_submenu.is_some() { 1 } else { 2 };
+                if self.active_slices().len() > min_allowed {
+                    self.push_undo_snapshot();
+                    let idx = self.selected_slice;
+                    let (removed_lbl, new_len) = {
+                        let slices = self.active_slices_mut();
+                        if idx < slices.len() {
+                            let removed = slices.remove(idx);
+                            (Some(removed.label), slices.len())
+                        } else {
+                            (None, slices.len())
+                        }
+                    };
+                    if let Some(lbl) = removed_lbl {
+                        if self.selected_slice >= new_len {
+                            self.selected_slice = new_len.saturating_sub(1);
+                        }
+                        self.mark_mutated(format!("Removed '{lbl}'."));
                     }
-                    self.unsaved = true;
-                    self.status_banner = format!("Removed slot '{}'.", removed.label);
                 } else {
-                    self.status_banner = "At least 2 slots are required on the wheel.".to_string();
+                    self.status_banner = format!("At least {min_allowed} slots are required.");
                 }
             }
-            HitAction::MoveSliceUp => {
-                if self.selected_slice > 0 && self.selected_slice < self.cfg.slices.len() {
-                    self.cfg
-                        .slices
-                        .swap(self.selected_slice, self.selected_slice - 1);
-                    self.selected_slice -= 1;
-                    self.unsaved = true;
+            HitAction::RotateLeft => {
+                let len = self.active_slices().len();
+                if len > 1 && self.selected_slice < len {
+                    self.push_undo_snapshot();
+                    let idx = self.selected_slice;
+                    let prev = if idx == 0 { len - 1 } else { idx - 1 };
+                    self.active_slices_mut().swap(idx, prev);
+                    self.selected_slice = prev;
+                    self.mark_mutated("Moved slot counter-clockwise.");
                 }
             }
-            HitAction::MoveSliceDown => {
-                if self.selected_slice + 1 < self.cfg.slices.len() {
-                    self.cfg
-                        .slices
-                        .swap(self.selected_slice, self.selected_slice + 1);
-                    self.selected_slice += 1;
-                    self.unsaved = true;
+            HitAction::RotateRight => {
+                let len = self.active_slices().len();
+                if len > 1 && self.selected_slice < len {
+                    self.push_undo_snapshot();
+                    let idx = self.selected_slice;
+                    let next = (idx + 1) % len;
+                    self.active_slices_mut().swap(idx, next);
+                    self.selected_slice = next;
+                    self.mark_mutated("Moved slot clockwise.");
+                }
+            }
+            HitAction::EnterSubMenu(parent_idx) => {
+                if let Some(SliceConfig {
+                    action: ActionConfig::SubMenu { items },
+                    ..
+                }) = self.cfg.slices.get_mut(parent_idx)
+                {
+                    if items.is_empty() {
+                        items.push(SliceConfig {
+                            label: "Play/Pause".to_string(),
+                            icon: "play".to_string(),
+                            action: ActionConfig::Media {
+                                command: MediaAction::PlayPause,
+                            },
+                        });
+                        items.push(SliceConfig {
+                            label: "Next".to_string(),
+                            icon: "skip-forward".to_string(),
+                            action: ActionConfig::Media {
+                                command: MediaAction::NextTrack,
+                            },
+                        });
+                    }
+                    self.editing_submenu = Some(parent_idx);
+                    self.selected_slice = 0;
+                    self.scroll_y = 0.0;
+                    self.status_banner = "Editing Sub-Menu slots (click Back to return to Root).".to_string();
+                }
+            }
+            HitAction::ExitSubMenu => {
+                if let Some(parent) = self.editing_submenu.take() {
+                    self.selected_slice = parent.min(self.cfg.slices.len().saturating_sub(1));
+                    self.scroll_y = 0.0;
+                    self.status_banner = "Returned to Root Wheel.".to_string();
                 }
             }
             HitAction::SetSliceKind(kind) => {
-                if let Some(slice) = self.cfg.slices.get_mut(self.selected_slice) {
-                    slice.action = match kind {
+                if kind == SliceActionKind::SubMenu && self.editing_submenu.is_some() {
+                    self.status_banner = "Nested Sub-Menus inside a Sub-Menu are not supported.".to_string();
+                    return;
+                }
+                let cur_kind = self.current_slice_kind();
+                if cur_kind == kind {
+                    return;
+                }
+                self.push_undo_snapshot();
+                let scope = self.editing_submenu;
+                let idx = self.selected_slice;
+                // Cache current action non-destructively so switching back restores previous text/URL!
+                if let Some(sl) = self.active_slices().get(idx) {
+                    self.draft_cache.insert((scope, idx, cur_kind), sl.action.clone());
+                }
+                let restored = self.draft_cache.get(&(scope, idx, kind)).cloned();
+                let slices = self.active_slices_mut();
+                if let Some(slice) = slices.get_mut(idx) {
+                    slice.action = restored.unwrap_or_else(|| match kind {
                         SliceActionKind::App => ActionConfig::LaunchApp {
                             command: String::new(),
                             args: vec![],
                         },
-                        SliceActionKind::Url => {
-                            slice.icon = "globe".to_string();
-                            ActionConfig::OpenUrl {
-                                url: "https://".to_string(),
-                            }
-                        }
-                        SliceActionKind::Folder => {
-                            slice.icon = "folder".to_string();
-                            ActionConfig::OpenFolder {
-                                path: String::new(),
-                            }
-                        }
-                        SliceActionKind::Hotkey => {
-                            slice.icon = "spark".to_string();
-                            ActionConfig::Hotkey {
-                                keys: vec!["Ctrl".to_string(), "Shift".to_string(), "M".to_string()],
-                            }
-                        }
-                    };
-                    self.unsaved = true;
-                    self.status_banner = format!("Slot type changed to {:?}.", kind);
+                        SliceActionKind::Url => ActionConfig::OpenUrl {
+                            url: "https://".to_string(),
+                        },
+                        SliceActionKind::Folder => ActionConfig::OpenFolder {
+                            path: "~".to_string(),
+                        },
+                        SliceActionKind::Hotkey => ActionConfig::Hotkey {
+                            keys: vec!["Ctrl".into(), "Shift".into(), "M".into()],
+                        },
+                        SliceActionKind::Media => ActionConfig::Media {
+                            command: MediaAction::PlayPause,
+                        },
+                        SliceActionKind::Snippet => ActionConfig::Snippet {
+                            text: String::new(),
+                            restore_clipboard: true,
+                        },
+                        SliceActionKind::System => ActionConfig::System {
+                            command: SystemAction::Screenshot,
+                        },
+                        SliceActionKind::SubMenu => ActionConfig::SubMenu {
+                            items: vec![
+                                SliceConfig {
+                                    label: "Play/Pause".into(),
+                                    icon: "play".into(),
+                                    action: ActionConfig::Media {
+                                        command: MediaAction::PlayPause,
+                                    },
+                                },
+                                SliceConfig {
+                                    label: "Next".into(),
+                                    icon: "skip-forward".into(),
+                                    action: ActionConfig::Media {
+                                        command: MediaAction::NextTrack,
+                                    },
+                                },
+                            ],
+                        },
+                    });
                 }
+                self.mark_mutated(format!("Switched action type to {:?} (previous draft preserved).", kind));
+            }
+            HitAction::SetMediaAction(cmd) => {
+                self.push_undo_snapshot();
+                let idx = self.selected_slice;
+                let slices = self.active_slices_mut();
+                if let Some(sl) = slices.get_mut(idx) {
+                    sl.action = ActionConfig::Media { command: cmd };
+                    sl.icon = cmd.default_icon().to_string();
+                    if sl.label.starts_with("Slot ")
+                        || MediaAction::ALL.iter().any(|m| m.short_label().eq_ignore_ascii_case(&sl.label))
+                    {
+                        sl.label = cmd.short_label().to_string();
+                    }
+                }
+                self.mark_mutated(format!("Media action set to {}.", cmd.label()));
+            }
+            HitAction::SetSystemAction(cmd) => {
+                self.push_undo_snapshot();
+                let idx = self.selected_slice;
+                let slices = self.active_slices_mut();
+                if let Some(sl) = slices.get_mut(idx) {
+                    sl.action = ActionConfig::System { command: cmd };
+                    sl.icon = cmd.default_icon().to_string();
+                    if sl.label.starts_with("Slot ")
+                        || SystemAction::ALL.iter().any(|s| s.label().eq_ignore_ascii_case(&sl.label))
+                    {
+                        sl.label = cmd.label().to_string();
+                    }
+                }
+                self.mark_mutated(format!("System action set to {}.", cmd.label()));
+            }
+            HitAction::ToggleSnippetRestore => {
+                self.push_undo_snapshot();
+                let idx = self.selected_slice;
+                let slices = self.active_slices_mut();
+                if let Some(SliceConfig {
+                    action: ActionConfig::Snippet { restore_clipboard, .. },
+                    ..
+                }) = slices.get_mut(idx)
+                {
+                    *restore_clipboard = !*restore_clipboard;
+                }
+                self.mark_mutated("Updated snippet clipboard restore setting.");
             }
             HitAction::FocusTextField(field) => {
                 self.focused_field = Some(field);
-                self.status_banner = match field {
-                    TextFieldId::SliceLabel => {
-                        "Typing label (max 10 chars) — press Enter when done.".to_string()
-                    }
-                    TextFieldId::SliceTarget => {
-                        "Typing path, URL, or shortcut — press Enter when done.".to_string()
-                    }
-                };
+                let txt = self.current_field_text(field);
+                self.text_cursor.set_end(&txt);
+                self.status_banner =
+                    "Editing text (← → Home/End, Shift+Select, Ctrl+A/C/V/X, Enter to finish)."
+                        .to_string();
             }
             HitAction::BrowseTarget => self.handle_browse_target(),
             HitAction::StartRecording(target) => {
-                self.recording = Some(target);
+                self.set_recording(Some(target));
                 self.status_banner =
-                    "Recording shortcut... press any key or Mouse4/Mouse5 (Esc to cancel)."
+                    "Recording shortcut (daemon hooks paused)... press any key or Mouse4/Mouse5 (Esc to cancel)."
                         .to_string();
             }
+            HitAction::ClearFallbackTrigger => {
+                self.push_undo_snapshot();
+                self.cfg.general.fallback_trigger.clear();
+                self.mark_mutated("Fallback trigger disabled (None).");
+            }
+            HitAction::SetPresetTarget(is_primary) => {
+                self.preset_for_primary = is_primary;
+                self.status_banner = if is_primary {
+                    "Quick presets will apply to Primary trigger.".to_string()
+                } else {
+                    "Quick presets will apply to Fallback trigger.".to_string()
+                };
+            }
+            HitAction::SelectTriggerPreset(idx) => {
+                if let Some(&tr) = TRIGGER_PRESETS.get(idx) {
+                    self.push_undo_snapshot();
+                    if self.preset_for_primary {
+                        self.cfg.general.trigger = tr.to_string();
+                        self.mark_mutated(format!("Primary trigger set to {}.", tr.to_uppercase()));
+                    } else {
+                        self.cfg.general.fallback_trigger = tr.to_string();
+                        self.mark_mutated(format!("Fallback trigger set to {}.", tr.to_uppercase()));
+                    }
+                }
+            }
             HitAction::AssignIcon(icon_idx) => {
-                if let Some(&icon_name) = AVAILABLE_ICONS.get(icon_idx)
-                    && let Some(slice) = self.cfg.slices.get_mut(self.selected_slice)
-                {
-                    slice.icon = icon_name.to_string();
-                    self.unsaved = true;
+                if let Some(&icon_name) = AVAILABLE_ICONS.get(icon_idx) {
+                    self.push_undo_snapshot();
+                    let idx = self.selected_slice;
+                    let slices = self.active_slices_mut();
+                    if let Some(sl) = slices.get_mut(idx) {
+                        sl.icon = icon_name.to_string();
+                    }
+                    self.mark_mutated(format!("Assigned icon '{icon_name}'."));
                 }
             }
             HitAction::SelectTheme(theme) => {
+                self.push_undo_snapshot();
                 self.cfg.general.theme = theme;
-                self.unsaved = true;
-                self.status_banner = format!("Theme preview: {}", theme.display_name());
+                self.mark_mutated(format!("Theme: {}", theme.display_name()));
                 self.sfx.play(
                     SfxCue::SectorTick { index: 2 },
                     self.cfg.general.sfx_enabled,
                     self.cfg.general.sfx_volume,
                 );
             }
-            HitAction::SelectTriggerPreset(idx) => {
-                if let Some(&tr) = TRIGGER_PRESETS.get(idx) {
-                    self.cfg.general.trigger = tr.to_string();
-                    self.unsaved = true;
-                    self.status_banner = format!("Primary trigger set to {}.", tr.to_uppercase());
-                }
-            }
             HitAction::SelectMode(mode) => {
+                self.push_undo_snapshot();
                 self.cfg.general.mode = mode;
-                self.unsaved = true;
-                self.status_banner = format!("Trigger mode set to {:?}.", mode);
+                self.mark_mutated(format!("Trigger mode set to {:?}.", mode));
+            }
+            HitAction::SelectConfirm(confirm) => {
+                self.push_undo_snapshot();
+                self.cfg.general.confirm = confirm;
+                let msg = match confirm {
+                    ConfirmAction::Release => "Activate on trigger release (Hold mode) or click.",
+                    ConfirmAction::LeftClick => "Require Left-Click to activate (Right-Click cancels).",
+                    ConfirmAction::RightClick => "Require Right-Click to activate (Left-Click cancels).",
+                };
+                self.mark_mutated(msg);
             }
             HitAction::ToggleCompass => {
+                self.push_undo_snapshot();
                 self.cfg.wheel.show_telemetry_ring = !self.cfg.wheel.show_telemetry_ring;
-                self.unsaved = true;
+                self.mark_mutated("Toggled outer telemetry compass ring.");
+            }
+            HitAction::ToggleActionPill => {
+                self.push_undo_snapshot();
+                self.cfg.wheel.show_action_pill = !self.cfg.wheel.show_action_pill;
+                self.mark_mutated(if self.cfg.wheel.show_action_pill {
+                    "Bottom action HUD bar enabled."
+                } else {
+                    "Bottom action HUD bar hidden."
+                });
+            }
+            HitAction::ToggleCursorTether => {
+                self.push_undo_snapshot();
+                self.cfg.wheel.show_cursor_tether = !self.cfg.wheel.show_cursor_tether;
+                self.mark_mutated(if self.cfg.wheel.show_cursor_tether {
+                    "Live cursor tracking line enabled."
+                } else {
+                    "Live cursor tracking line hidden."
+                });
             }
             HitAction::ToggleSfx => {
+                self.push_undo_snapshot();
                 self.cfg.general.sfx_enabled = !self.cfg.general.sfx_enabled;
-                self.unsaved = true;
+                self.mark_mutated(if self.cfg.general.sfx_enabled {
+                    "Sound effects enabled."
+                } else {
+                    "Sound effects muted."
+                });
+            }
+            HitAction::ToggleStartAtLogin => {
+                self.push_undo_snapshot();
+                self.cfg.general.start_at_login = !self.cfg.general.start_at_login;
+                let enabled = self.cfg.general.start_at_login;
+                match orbitz_platform::sync_start_at_login(enabled) {
+                    Ok(()) => self.mark_mutated(if enabled {
+                        "Orbitz will start automatically at login."
+                    } else {
+                        "Start at login disabled."
+                    }),
+                    Err(e) => self.mark_mutated(format!("Autostart sync warning: {e}")),
+                }
+            }
+            HitAction::ToggleAutoSave => {
+                self.cfg.general.auto_save = !self.cfg.general.auto_save;
+                self.mark_mutated(if self.cfg.general.auto_save {
+                    "Auto-Save enabled."
+                } else {
+                    "Auto-Save disabled (press Ctrl+S or Save to apply)."
+                });
+            }
+            HitAction::TogglePreviewBg(light) => {
+                self.preview_light_bg = light;
+                self.status_banner = if light {
+                    "Previewing over Light Wallpaper (check dual-contrast legibility).".to_string()
+                } else {
+                    "Previewing over Dark Backdrop.".to_string()
+                };
+            }
+            HitAction::TestSelectedAction => {
+                if let Some(sl) = self.active_slices().get(self.selected_slice).cloned() {
+                    match sl.action {
+                        ActionConfig::SubMenu { .. } => {
+                            if self.editing_submenu.is_none() {
+                                self.handle_action(HitAction::EnterSubMenu(self.selected_slice));
+                            }
+                        }
+                        act => {
+                            execute_action_standalone(act);
+                            self.sfx.play(
+                                SfxCue::Confirm,
+                                self.cfg.general.sfx_enabled,
+                                self.cfg.general.sfx_volume,
+                            );
+                            self.status_banner = format!("Executed test run for '{}'.", sl.label);
+                        }
+                    }
+                }
+            }
+            HitAction::OpenConfigFolder => {
+                if let Some(parent) = self.config_path.parent() {
+                    execute_action_standalone(ActionConfig::OpenFolder {
+                        path: parent.to_string_lossy().to_string(),
+                    });
+                    self.status_banner = format!("Opened {}", parent.display());
+                }
             }
             HitAction::OpenConfigFile => {
-                let _ = open::that(&self.config_path);
+                orbitz_platform::actions::open_path_default(&self.config_path);
                 self.status_banner = format!("Opened {}", self.config_path.display());
             }
-            HitAction::SaveConfig => match self.cfg.save_to_path(&self.config_path) {
-                Ok(()) => {
-                    self.unsaved = false;
-                    self.status_banner = "Saved — changes are now live on the radial wheel.".to_string();
-                    self.sfx.play(
-                        SfxCue::Confirm,
-                        self.cfg.general.sfx_enabled,
-                        self.cfg.general.sfx_volume,
-                    );
+            HitAction::ResetDefaults => {
+                if !self.confirm_reset_armed {
+                    self.confirm_reset_armed = true;
+                    self.status_banner =
+                        "Click 'Confirm Reset' again to restore default wheel & settings."
+                            .to_string();
+                } else {
+                    self.push_undo_snapshot();
+                    self.cfg = OrbitzConfig::default();
+                    self.editing_submenu = None;
+                    self.selected_slice = 0;
+                    self.confirm_reset_armed = false;
+                    self.mark_mutated("Restored factory defaults (Ctrl+Z to undo).");
                 }
-                Err(err) => {
-                    self.status_banner = format!("Save error: {err}");
+            }
+            HitAction::Undo => {
+                if let Some(prev) = self.undo_stack.pop() {
+                    self.cfg = prev;
+                    self.editing_submenu = None;
+                    self.selected_slice =
+                        self.selected_slice.min(self.cfg.slices.len().saturating_sub(1));
+                    self.mark_mutated("Undid last change.");
+                } else {
+                    self.status_banner = "Nothing to undo.".to_string();
                 }
-            },
+            }
+            HitAction::SaveConfig => self.save_now(false),
         }
         self.ui_dirty = true;
     }
@@ -705,14 +1258,18 @@ impl StudioApp {
             return;
         }
 
+        let ctrl_or_cmd =
+            self.modifiers.state().control_key() || self.modifiers.state().super_key();
+        let shift = self.modifiers.state().shift_key();
+
         if let Some(target) = self.recording {
             if event.logical_key == Key::Named(NamedKey::Escape) {
-                self.recording = None;
+                self.set_recording(None);
                 self.status_banner = "Shortcut recording canceled.".to_string();
                 self.ui_dirty = true;
                 return;
             }
-            if let Some(key_name) = logical_key_to_token(&event.logical_key) {
+            if let Some(key_name) = key_event_to_token(event.physical_key, &event.logical_key) {
                 let mut parts = Vec::new();
                 let m = self.modifiers.state();
                 if m.control_key() {
@@ -737,87 +1294,125 @@ impl StudioApp {
             return;
         }
 
+        // Global Studio shortcuts: Ctrl+S (Save) & Ctrl+Z (Undo when not typing)
+        if ctrl_or_cmd && matches!(&event.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("s"))
+        {
+            self.save_now(false);
+            return;
+        }
+        if ctrl_or_cmd
+            && self.focused_field.is_none()
+            && matches!(&event.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("z"))
+        {
+            self.handle_action(HitAction::Undo);
+            return;
+        }
+
         let Some(field) = self.focused_field else {
             return;
         };
+
         if matches!(
             event.logical_key,
             Key::Named(NamedKey::Enter) | Key::Named(NamedKey::Escape)
         ) {
             self.focused_field = None;
-            self.status_banner = "Done editing — click Save Changes to apply.".to_string();
+            self.status_banner = "Finished editing field.".to_string();
             self.ui_dirty = true;
             return;
         }
 
-        if let Some(slice) = self.cfg.slices.get_mut(self.selected_slice) {
-            let ctrl_or_cmd = self.modifiers.state().control_key() || self.modifiers.state().super_key();
+        let mut text = self.current_field_text(field);
+        self.text_cursor.clamp(&text);
+        let max_chars = if field == TextFieldId::SliceLabel {
+            Some(18)
+        } else {
+            None
+        };
 
-            if ctrl_or_cmd {
-                if matches!(&event.logical_key, Key::Character(c) if c.eq_ignore_ascii_case("v")) {
-                    if let Some(pasted) = read_system_clipboard_text() {
-                        let clean: String = pasted.trim().chars().filter(|c| !c.is_control()).collect();
-                        match field {
-                            TextFieldId::SliceLabel => {
-                                slice.label = clean.to_ascii_uppercase().chars().take(12).collect();
-                            }
-                            TextFieldId::SliceTarget => {
-                                slice.action.set_target_string(clean.clone());
-                                if matches!(slice.action, ActionConfig::OpenUrl { .. })
-                                    && (slice.label.starts_with("APP ") || slice.label.is_empty())
-                                {
-                                    slice.label = domain_label_from_url(&clean);
-                                }
-                            }
-                        }
-                        self.unsaved = true;
-                        self.ui_dirty = true;
-                    }
-                    return;
-                }
-                if event.logical_key == Key::Named(NamedKey::Backspace) {
-                    match field {
-                        TextFieldId::SliceLabel => slice.label.clear(),
-                        TextFieldId::SliceTarget => slice.action.set_target_string(String::new()),
-                    }
-                    self.unsaved = true;
+        let mut changed = false;
+
+        if ctrl_or_cmd {
+            match &event.logical_key {
+                Key::Character(c) if c.eq_ignore_ascii_case("a") => {
+                    self.text_cursor.select_all(&text);
                     self.ui_dirty = true;
                     return;
                 }
+                Key::Character(c) if c.eq_ignore_ascii_case("c") => {
+                    if let Some(sel) = self.text_cursor.selected_text(&text) {
+                        let _ = orbitz_platform::write_clipboard_text(&sel);
+                    }
+                    return;
+                }
+                Key::Character(c) if c.eq_ignore_ascii_case("x") => {
+                    if let Some(sel) = self.text_cursor.selected_text(&text) {
+                        let _ = orbitz_platform::write_clipboard_text(&sel);
+                        self.push_undo_snapshot();
+                        changed = self.text_cursor.delete_selection(&mut text);
+                    }
+                }
+                Key::Character(c) if c.eq_ignore_ascii_case("v") => {
+                    if let Some(pasted) = orbitz_platform::read_clipboard_text() {
+                        self.push_undo_snapshot();
+                        changed = self.text_cursor.insert_str(&mut text, pasted.trim(), max_chars);
+                    }
+                }
+                Key::Named(NamedKey::Backspace) => {
+                    self.push_undo_snapshot();
+                    changed = self.text_cursor.backspace(&mut text, true);
+                }
+                Key::Named(NamedKey::ArrowLeft) => {
+                    self.text_cursor.move_left(&text, shift, true);
+                    self.ui_dirty = true;
+                    return;
+                }
+                Key::Named(NamedKey::ArrowRight) => {
+                    self.text_cursor.move_right(&text, shift, true);
+                    self.ui_dirty = true;
+                    return;
+                }
+                _ => return,
             }
+        } else {
+            match &event.logical_key {
+                Key::Named(NamedKey::ArrowLeft) => {
+                    self.text_cursor.move_left(&text, shift, false);
+                    self.ui_dirty = true;
+                    return;
+                }
+                Key::Named(NamedKey::ArrowRight) => {
+                    self.text_cursor.move_right(&text, shift, false);
+                    self.ui_dirty = true;
+                    return;
+                }
+                Key::Named(NamedKey::Home) => {
+                    self.text_cursor.move_home(shift);
+                    self.ui_dirty = true;
+                    return;
+                }
+                Key::Named(NamedKey::End) => {
+                    self.text_cursor.move_end(&text, shift);
+                    self.ui_dirty = true;
+                    return;
+                }
+                Key::Named(NamedKey::Backspace) => {
+                    changed = self.text_cursor.backspace(&mut text, false);
+                }
+                Key::Named(NamedKey::Delete) => {
+                    changed = self.text_cursor.delete_forward(&mut text);
+                }
+                _ => {
+                    if let Some(txt) = &event.text {
+                        changed = self.text_cursor.insert_str(&mut text, txt, max_chars);
+                    }
+                }
+            }
+        }
 
-            match field {
-                TextFieldId::SliceLabel => {
-                    if event.logical_key == Key::Named(NamedKey::Backspace) {
-                        slice.label.pop();
-                        self.unsaved = true;
-                    } else if let Some(txt) = event.text {
-                        for ch in txt.chars() {
-                            if !ch.is_control() && slice.label.chars().count() < 12 {
-                                slice.label.push(ch.to_ascii_uppercase());
-                                self.unsaved = true;
-                            }
-                        }
-                    }
-                }
-                TextFieldId::SliceTarget => {
-                    let mut cur = slice.action.target_display();
-                    if event.logical_key == Key::Named(NamedKey::Backspace) {
-                        cur.pop();
-                        slice.action.set_target_string(cur);
-                        self.unsaved = true;
-                    } else if let Some(txt) = event.text {
-                        for ch in txt.chars() {
-                            if !ch.is_control() {
-                                cur.push(ch);
-                                self.unsaved = true;
-                            }
-                        }
-                        slice.action.set_target_string(cur);
-                    }
-                }
-            }
-            self.ui_dirty = true;
+        if changed {
+            self.set_field_text(field, text);
+            self.mark_mutated("Updated field.");
         }
     }
 
@@ -826,6 +1421,14 @@ impl StudioApp {
         let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.05);
         self.last_frame = now;
         let now_ms = now.duration_since(self.start_time).as_millis() as u64;
+
+        if let Some(due) = self.auto_save_due
+            && now >= due
+            && self.unsaved
+            && self.cfg.general.auto_save
+        {
+            self.save_now(true);
+        }
 
         let cmds = self
             .preview_fsm
@@ -858,12 +1461,17 @@ impl StudioApp {
             return;
         };
 
-        // True 1:1 physical HiDPI rendering — never stretches or blurs!
         let logical_w = size.width as f32 / dpi_scale;
         let logical_h = size.height as f32 / dpi_scale;
-        let layout = ResponsiveLayout::compute(logical_w, logical_h);
+        let layout = ResponsiveLayout::compute(
+            logical_w,
+            logical_h,
+            self.cfg.wheel.surface_logical_size(),
+            self.cfg.wheel.scale,
+        );
         if (layout.wheel_cx - self.layout.wheel_cx).abs() > 1.0
             || (layout.wheel_cy - self.layout.wheel_cy).abs() > 1.0
+            || (layout.wheel_fit - self.layout.wheel_fit).abs() > 0.01
         {
             self.recenter_preview_fsm(layout);
             self.ui_dirty = true;
@@ -871,34 +1479,115 @@ impl StudioApp {
             self.layout = layout;
         }
 
-        // Fast-path stage-only redraw: when sweeping the live wheel preview, NEVER re-render
-        // the static left panel / header / footer (10x faster -> silky 120+ FPS!).
-        if self.ui_dirty {
-            self.draw_scene(&mut pm, layout, dpi_scale);
-        } else {
-            let accent = ThemeSpec::from_id(self.cfg.general.theme).accent_primary;
-            self.draw_stage_dynamic_only(&mut pm, layout, accent, dpi_scale);
+        let mut snap_redraw = false;
+        let was_full_redraw = self.ui_dirty;
+        let wheel_was_dirty = self.preview_fsm.needs_redraw();
+        let total_px = (size.width as usize) * (size.height as usize);
+        let resized = self.surface_size != (size.width, size.height);
+        let cache_ready = self.present_rgb_cache.len() == total_px && !resized;
+
+        // Pure OS WM_PAINT (window uncovered/restored without UI or wheel changes):
+        // blit cached frame directly in <0.2ms with ZERO vector re-rendering!
+        if !was_full_redraw && !wheel_was_dirty && cache_ready {
+            if let Some(surface) = self.surface.as_mut()
+                && let Ok(mut buf) = surface.buffer_mut()
+            {
+                buf.copy_from_slice(&self.present_rgb_cache);
+                let _ = buf.present();
+            }
+            self.canvas_pm = Some(pm);
+            self.last_redraw_at = Instant::now();
+            return;
         }
 
+        let damage_rect = if self.ui_dirty {
+            self.ui_dirty = false;
+            self.draw_scene(&mut pm, layout, dpi_scale);
+            snap_redraw = self.ui_dirty;
+            None
+        } else {
+            let accent = ThemeSpec::from_id(self.cfg.general.theme).accent_primary;
+            self.draw_stage_dynamic_only(&mut pm, layout, accent, dpi_scale)
+        };
+
         if let Some(surface) = self.surface.as_mut() {
-            if self.surface_size != (size.width, size.height) {
+            if resized {
                 let _ = surface.resize(
                     NonZeroU32::new(size.width).unwrap(),
                     NonZeroU32::new(size.height).unwrap(),
                 );
                 self.surface_size = (size.width, size.height);
             }
+            let cache_fresh = self.present_rgb_cache.len() == total_px && !resized && !was_full_redraw;
+            if self.present_rgb_cache.len() != total_px {
+                self.present_rgb_cache.resize(total_px, 0);
+            }
+
             if let Ok(mut buf) = surface.buffer_mut() {
-                let (src_px, _) = pm.data().as_chunks::<4>();
-                for (dst, px) in buf.iter_mut().zip(src_px.iter()) {
-                    *dst = ((px[0] as u32) << 16) | ((px[1] as u32) << 8) | (px[2] as u32);
+                if cache_fresh
+                    && let Some((dx, dy, dw, dh)) = damage_rect
+                    && let (Some(nw), Some(nh)) = (NonZeroU32::new(dw), NonZeroU32::new(dh))
+                {
+                    // Fast path: convert ONLY the damaged wheel rectangle (10x faster at 1080p/4K fullscreen!)
+                    let stride = size.width as usize;
+                    let src_all = pm.data();
+                    let y_end = (dy + dh).min(size.height) as usize;
+                    let x_start = dx.min(size.width) as usize;
+                    let x_end = (dx + dw).min(size.width) as usize;
+                    for row in (dy as usize)..y_end {
+                        let base = row * stride;
+                        let src_row = &src_all[(base + x_start) * 4..(base + x_end) * 4];
+                        let (src_px, _) = src_row.as_chunks::<4>();
+                        #[cfg(target_os = "windows")]
+                        {
+                            let dst_row = &mut buf[base + x_start..base + x_end];
+                            let cache_row =
+                                &mut self.present_rgb_cache[base + x_start..base + x_end];
+                            for ((dst, cache_px), px) in dst_row
+                                .iter_mut()
+                                .zip(cache_row.iter_mut())
+                                .zip(src_px.iter())
+                            {
+                                let rgb = ((px[0] as u32) << 16)
+                                    | ((px[1] as u32) << 8)
+                                    | (px[2] as u32);
+                                *dst = rgb;
+                                *cache_px = rgb;
+                            }
+                        }
+                        #[cfg(not(target_os = "windows"))]
+                        {
+                            let cache_row =
+                                &mut self.present_rgb_cache[base + x_start..base + x_end];
+                            for (dst, px) in cache_row.iter_mut().zip(src_px.iter()) {
+                                *dst = ((px[0] as u32) << 16)
+                                    | ((px[1] as u32) << 8)
+                                    | (px[2] as u32);
+                            }
+                        }
+                    }
+                    #[cfg(not(target_os = "windows"))]
+                    buf.copy_from_slice(&self.present_rgb_cache);
+
+                    let _ = buf.present_with_damage(&[softbuffer::Rect {
+                        x: dx,
+                        y: dy,
+                        width: nw,
+                        height: nh,
+                    }]);
+                } else {
+                    let (src_px, _) = pm.data().as_chunks::<4>();
+                    for (dst, px) in self.present_rgb_cache.iter_mut().zip(src_px.iter()) {
+                        *dst = ((px[0] as u32) << 16) | ((px[1] as u32) << 8) | (px[2] as u32);
+                    }
+                    buf.copy_from_slice(&self.present_rgb_cache);
+                    let _ = buf.present();
                 }
-                let _ = buf.present();
             }
         }
         self.canvas_pm = Some(pm);
         self.preview_fsm.mark_rendered();
-        self.ui_dirty = false;
+        self.ui_dirty = snap_redraw;
         self.last_redraw_at = Instant::now();
     }
 
@@ -906,1270 +1595,107 @@ impl StudioApp {
         self.hits.clear();
         self.sliders.clear();
 
-        let active_theme = ThemeSpec::from_id(self.cfg.general.theme);
-        let accent = active_theme.accent_primary;
+        let accent = ThemeSpec::from_id(self.cfg.general.theme).accent_primary;
 
-        // 1. Calm matte canvas + crisp elevated left control panel
+        // 1. Base Canvas + 2-Column Body Surface
         pm.fill(Color::from_rgba8(BG_CANVAS.r, BG_CANVAS.g, BG_CANVAS.b, 255));
-        fill_rect(
-            pm,
-            0.0,
-            HEADER_H * s,
-            l.left_w * s,
-            (l.h - HEADER_H - FOOTER_H) * s,
-            BG_PANEL,
-        );
-        // Hairline vertical split divider between left console & right stage
-        fill_rect(
-            pm,
-            l.left_w * s,
-            HEADER_H * s,
-            1.0 * s,
-            (l.h - HEADER_H - FOOTER_H) * s,
-            BORDER_SUBTLE,
-        );
+        fill_rect(pm, l.insp_x * s, l.body_y * s, l.insp_w * s, l.insp_h * s, BG_PANEL);
 
-        // 2. Minimalist Top Header (no hazard stripes, no clutter!)
-        fill_rect(pm, 0.0, 0.0, l.w * s, HEADER_H * s, BG_PANEL);
-        fill_rect(pm, 0.0, (HEADER_H - 1.0) * s, l.w * s, 1.0 * s, BORDER_SUBTLE);
+        // 2. Left Scrollable Inspector (rendered BEFORE Top Bar & Footer overlays so scroll clips cleanly!)
+        let content_bottom = match self.tab {
+            StudioTab::WheelSlots => self.draw_tab_wheel_slots(pm, l, accent, s),
+            StudioTab::ThemesLook => self.draw_tab_themes_look(pm, l, accent, s),
+            StudioTab::Triggers => self.draw_tab_triggers(pm, l, accent, s),
+            StudioTab::Preferences => self.draw_tab_preferences(pm, l, accent, s),
+        };
+        // Clip inspector hit-rects & sliders strictly to the visible viewport `[body_y, h - FOOTER_H]`!
+        let min_y = l.body_y;
+        let max_y = l.h - FOOTER_H;
+        self.hits.retain_mut(|h| {
+            let top = h.y.max(min_y);
+            let bot = (h.y + h.h).min(max_y);
+            if bot - top < 4.0 {
+                return false;
+            }
+            h.y = top;
+            h.h = bot - top;
+            true
+        });
+        self.sliders
+            .retain(|sl| sl.y >= min_y && sl.y + sl.h <= max_y);
 
-        let logo_px = (32.0 * s).round().max(16.0) as u32;
-        if self
-            .logo_pm
-            .as_ref()
-            .map(|p| p.width() != logo_px)
-            .unwrap_or(true)
-        {
-            self.logo_pm = Some(render_app_logo_pixmap(logo_px));
+        let total_content_h = (content_bottom - l.body_y) + self.scroll_y + 24.0;
+        self.max_scroll = (total_content_h - l.insp_h).max(0.0);
+        let clamped_scroll = self.scroll_y.clamp(0.0, self.max_scroll);
+        if (clamped_scroll - self.scroll_y).abs() > 0.5 {
+            self.scroll_y = clamped_scroll;
+            // Content shrank while scrolled down -> schedule an immediate clean snap frame!
+            self.ui_dirty = true;
         }
-        if let Some(logo) = self.logo_pm.as_ref() {
-            blit_pixmap_over(
+
+        // Crisp subtle scrollbar on right edge of inspector when content overflows
+        if self.max_scroll > 1.0 {
+            let track_x = l.insp_x + l.insp_w - 7.0;
+            let track_y = l.body_y + 10.0;
+            let track_h = l.insp_h - 20.0;
+            let visible_ratio = (l.insp_h / total_content_h).clamp(0.18, 0.95);
+            let thumb_h = (track_h * visible_ratio).max(28.0);
+            let thumb_y = track_y + (track_h - thumb_h) * (self.scroll_y / self.max_scroll);
+            draw_rounded_box(
                 pm,
-                logo,
-                (l.pad * s).round() as i32,
-                ((HEADER_H - 32.0) * 0.5 * s).round() as i32,
+                track_x * s,
+                thumb_y * s,
+                4.0 * s,
+                thumb_h * s,
+                2.0 * s,
+                BORDER_HOVER,
+                ColorRgba::new(0, 0, 0, 0),
+                0.0,
             );
         }
-        draw_text_styled(
-            pm,
-            "Orbitz",
-            (l.pad + 42.0) * s,
-            (HEADER_H * 0.5) * s,
-            16.5 * s,
-            TEXT_PRIMARY,
-            TextAlign::Left,
-            FontFace::Display,
-            0.2 * s,
-        );
-        draw_text_styled(
-            pm,
-            "Studio",
-            (l.pad + 98.0) * s,
-            (HEADER_H * 0.5 + 0.5) * s,
-            12.5 * s,
-            TEXT_MUTED,
-            TextAlign::Left,
-            FontFace::UiRegular,
-            0.1 * s,
-        );
 
-        // Centered clean segmented tab control
-        let seg_w = 328.0;
-        let seg_h = 34.0;
-        let seg_x = (l.w * 0.5 - seg_w * 0.5).max(l.pad + 158.0);
-        let seg_y = (HEADER_H - seg_h) * 0.5;
-        draw_rounded_box(
+        // Hairline vertical divider between inspector & preview stage
+        fill_rect(
             pm,
-            seg_x * s,
-            seg_y * s,
-            seg_w * s,
-            seg_h * s,
-            8.0 * s,
-            BG_INPUT,
-            BORDER_SUBTLE,
+            l.stage_x * s,
+            l.body_y * s,
             1.0 * s,
-        );
-        self.draw_segmented_tab(
-            pm,
-            seg_x + 3.0,
-            seg_y + 3.0,
-            seg_w * 0.5 - 4.0,
-            seg_h - 6.0,
-            "Wheel Slots",
-            StudioTab::AppsWheel,
-            s,
-        );
-        self.draw_segmented_tab(
-            pm,
-            seg_x + seg_w * 0.5 + 1.0,
-            seg_y + 3.0,
-            seg_w * 0.5 - 4.0,
-            seg_h - 6.0,
-            "Shortcuts & Themes",
-            StudioTab::ShortcutTheme,
-            s,
+            l.stage_h * s,
+            BORDER_SUBTLE,
         );
 
-        // Clean primary Save CTA on far right
-        let save_w = 136.0;
-        let save_label = if self.unsaved { "Save Changes" } else { "Saved" };
-        self.push_button(
-            pm,
-            l.w - l.pad - save_w,
-            (HEADER_H - 34.0) * 0.5,
-            save_w,
-            34.0,
-            save_label,
-            HitAction::SaveConfig,
-            if self.unsaved { accent } else { BG_CARD },
-            if self.unsaved {
-                ColorRgba::rgb(0x0A, 0x0C, 0x10)
-            } else {
-                TEXT_SECONDARY
-            },
-            if self.unsaved { accent } else { BORDER_SUBTLE },
-            s,
-        );
-
-        // 3. Left Control Console
-        match self.tab {
-            StudioTab::AppsWheel => self.draw_tab_apps_wheel(pm, l, accent, s),
-            StudioTab::ShortcutTheme => self.draw_tab_shortcut_theme(pm, l, accent, s),
-        }
-
-        // 4. Right Serene Live Preview Stage
+        // 3. Right Interactive Wheel Stage
         self.draw_right_stage(pm, l, accent, s);
 
-        // 5. Minimal Footer Bar
+        // 4. Top Navigation Bar (drawn AFTER inspector so scrolled content clips invisibly behind it!)
+        self.draw_topbar(pm, l, accent, s);
+
+        // 5. Minimal Calm Footer Bar (full width, drawn LAST so scrolled inspector clips above it!)
         let fy = l.h - FOOTER_H;
-        fill_rect(pm, 0.0, fy * s, l.w * s, FOOTER_H * s, BG_PANEL);
+        fill_rect(pm, 0.0, fy * s, l.w * s, FOOTER_H * s, BG_SIDEBAR);
         fill_rect(pm, 0.0, fy * s, l.w * s, 1.0 * s, BORDER_SUBTLE);
+
         let led_col = if self.recording.is_some() {
             ColorRgba::rgb(0xFF, 0xC4, 0x00)
         } else if self.unsaved {
             accent
         } else {
-            ColorRgba::rgb(0x2E, 0xCC, 0x8F)
+            SUCCESS_COL
         };
-        draw_dot(pm, (l.pad + 4.0) * s, (fy + FOOTER_H * 0.5) * s, 3.2 * s, led_col);
-        draw_text_styled(
-            pm,
+        draw_dot(pm, 18.0 * s, (fy + FOOTER_H * 0.5) * s, 3.0 * s, led_col);
+        let status_fit = fit_text_to_width(
             &self.status_banner,
-            (l.pad + 16.0) * s,
-            (fy + FOOTER_H * 0.5) * s,
-            11.0 * s,
-            TEXT_SECONDARY,
-            TextAlign::Left,
-            FontFace::UiRegular,
-            0.1 * s,
-        );
-        draw_text_styled(
-            pm,
-            "Pure Rust  •  HiDPI Native",
-            (l.w - l.pad) * s,
-            (fy + FOOTER_H * 0.5) * s,
-            10.5 * s,
-            TEXT_MUTED,
-            TextAlign::Right,
-            FontFace::UiRegular,
-            0.1 * s,
-        );
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn draw_segmented_tab(
-        &mut self,
-        pm: &mut Pixmap,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        label: &str,
-        tab: StudioTab,
-        s: f32,
-    ) {
-        let rect = HitRect {
-            x,
-            y,
-            w,
-            h,
-            action: HitAction::SwitchTab(tab),
-        };
-        let hovered = rect.contains(self.cursor_logical.x, self.cursor_logical.y);
-        let active = self.tab == tab;
-        self.hits.push(rect);
-
-        if active {
-            draw_rounded_box(
-                pm,
-                x * s,
-                y * s,
-                w * s,
-                h * s,
-                6.0 * s,
-                BG_CARD_HOVER,
-                BORDER_HOVER,
-                1.0 * s,
-            );
-        } else if hovered {
-            draw_rounded_box(
-                pm,
-                x * s,
-                y * s,
-                w * s,
-                h * s,
-                6.0 * s,
-                ColorRgba::rgb(0x14, 0x18, 0x21),
-                ColorRgba::new(0, 0, 0, 0),
-                0.0,
-            );
-        }
-
-        draw_text_styled(
-            pm,
-            label,
-            (x + w * 0.5) * s,
-            (y + h * 0.5) * s,
-            11.8 * s,
-            if active { TEXT_PRIMARY } else { TEXT_SECONDARY },
-            TextAlign::Center,
-            if active {
-                FontFace::UiBold
-            } else {
-                FontFace::UiRegular
-            },
-            0.1 * s,
-        );
-    }
-
-    /// Tab 1: Clean, spacious Wheel Slot Customizer
-    fn draw_tab_apps_wheel(&mut self, pm: &mut Pixmap, l: ResponsiveLayout, accent: ColorRgba, s: f32) {
-        let mut y = l.top_y;
-        let x0 = l.left_x;
-
-        // Section 1 header + compact quiet action toolbar right-aligned on the same line!
-        draw_section_label(
-            pm,
-            x0,
-            y + 10.0,
-            &format!("WHEEL SLOTS ({}/8)", self.cfg.slices.len()),
-            s,
-        );
-        let tb_y = y - 2.0;
-        let tb_h = 26.0;
-        let right = x0 + l.content_w;
-        self.push_ghost_btn(pm, right - 44.0, tb_y, 44.0, tb_h, "Dn", HitAction::MoveSliceDown, s);
-        self.push_ghost_btn(pm, right - 92.0, tb_y, 44.0, tb_h, "Up", HitAction::MoveSliceUp, s);
-        self.push_ghost_btn(pm, right - 158.0, tb_y, 60.0, tb_h, "Delete", HitAction::DeleteSlice, s);
-        self.push_button(
-            pm,
-            right - 230.0,
-            tb_y,
-            66.0,
-            tb_h,
-            "+ Add",
-            HitAction::AddSlice,
-            BG_CARD_HOVER,
-            TEXT_PRIMARY,
-            BORDER_HOVER,
-            s,
-        );
-
-        y += 32.0;
-        let slice_count = self.cfg.slices.len();
-        if self.selected_slice >= slice_count && slice_count > 0 {
-            self.selected_slice = 0;
-        }
-
-        // Clean 2-column slot grid (4 rows) — zero Vec/String clones per redraw!
-        let row_h = 34.0;
-        let row_gap = 7.0;
-        for i in 0..slice_count.min(8) {
-            let col = i % 2;
-            let row = i / 2;
-            let sx = x0 + col as f32 * (l.col_w + l.col_gap);
-            let sy = y + row as f32 * (row_h + row_gap);
-
-            let rect = HitRect {
-                x: sx,
-                y: sy,
-                w: l.col_w,
-                h: row_h,
-                action: HitAction::SelectSlice(i),
-            };
-            let hovered = rect.contains(self.cursor_logical.x, self.cursor_logical.y);
-            let selected = self.selected_slice == i;
-            self.hits.push(rect);
-
-            let slice = &self.cfg.slices[i];
-            draw_rounded_box(
-                pm,
-                sx * s,
-                sy * s,
-                l.col_w * s,
-                row_h * s,
-                7.0 * s,
-                if selected {
-                    BG_CARD_HOVER
-                } else if hovered {
-                    ColorRgba::rgb(0x18, 0x1D, 0x28)
-                } else {
-                    BG_CARD
-                },
-                if selected { accent } else { BORDER_SUBTLE },
-                if selected { 1.4 * s } else { 1.0 * s },
-            );
-
-            let dir_lbl = compass_dir_label(i, slice_count);
-            draw_text_styled(
-                pm,
-                dir_lbl,
-                (sx + 18.0) * s,
-                (sy + row_h * 0.5) * s,
-                9.2 * s,
-                if selected { accent } else { TEXT_MUTED },
-                TextAlign::Center,
-                FontFace::Mono,
-                0.1 * s,
-            );
-            draw_icon(
-                pm,
-                &slice.icon,
-                (sx + 40.0) * s,
-                (sy + row_h * 0.5) * s,
-                14.5 * s,
-                if selected { TEXT_PRIMARY } else { TEXT_SECONDARY },
-            );
-            draw_text_styled(
-                pm,
-                &slice.label,
-                (sx + 58.0) * s,
-                (sy + row_h * 0.5) * s,
-                11.8 * s,
-                TEXT_PRIMARY,
-                TextAlign::Left,
-                FontFace::UiBold,
-                0.15 * s,
-            );
-            draw_tag_pill(
-                pm,
-                (sx + l.col_w - 42.0) * s,
-                (sy + 8.0) * s,
-                34.0 * s,
-                18.0 * s,
-                if selected {
-                    accent.with_alpha(0.18)
-                } else {
-                    ColorRgba::rgb(0x1D, 0x23, 0x30)
-                },
-                slice.action.tag(),
-                if selected { accent } else { TEXT_MUTED },
-                s,
-            );
-        }
-
-        y += 4.0 * (row_h + row_gap) + 12.0;
-        fill_rect(pm, x0 * s, y * s, l.content_w * s, 1.0 * s, BORDER_SUBTLE);
-        y += 18.0;
-
-        // Section 2: Selected Slot Editor
-        draw_section_label(
-            pm,
-            x0,
-            y,
-            &format!("EDIT SLOT {:02}", self.selected_slice + 1),
-            s,
-        );
-        y += 16.0;
-
-        // Clean segmented kind selector (4 options in 1 calm container)
-        let cur_kind = self.current_slice_kind();
-        let kinds = [
-            (SliceActionKind::App, "App"),
-            (SliceActionKind::Url, "Website"),
-            (SliceActionKind::Folder, "Folder"),
-            (SliceActionKind::Hotkey, "Shortcut"),
-        ];
-        draw_rounded_box(
-            pm,
-            x0 * s,
-            y * s,
-            l.content_w * s,
-            32.0 * s,
-            7.0 * s,
-            BG_INPUT,
-            BORDER_SUBTLE,
-            1.0 * s,
-        );
-        let seg_item_w = (l.content_w - 6.0) / 4.0;
-        for (i, (k, lbl)) in kinds.iter().enumerate() {
-            let kx = x0 + 3.0 + i as f32 * seg_item_w;
-            let active = cur_kind == *k;
-            let rect = HitRect {
-                x: kx,
-                y: y + 3.0,
-                w: seg_item_w,
-                h: 26.0,
-                action: HitAction::SetSliceKind(*k),
-            };
-            let hovered = rect.contains(self.cursor_logical.x, self.cursor_logical.y);
-            self.hits.push(rect);
-            if active || hovered {
-                draw_rounded_box(
-                    pm,
-                    kx * s,
-                    (y + 3.0) * s,
-                    seg_item_w * s,
-                    26.0 * s,
-                    5.0 * s,
-                    if active { BG_CARD_HOVER } else { BG_CARD },
-                    if active { BORDER_HOVER } else { ColorRgba::new(0, 0, 0, 0) },
-                    if active { 1.0 * s } else { 0.0 },
-                );
-            }
-            draw_text_styled(
-                pm,
-                lbl,
-                (kx + seg_item_w * 0.5) * s,
-                (y + 16.0) * s,
-                11.4 * s,
-                if active { TEXT_PRIMARY } else { TEXT_SECONDARY },
-                TextAlign::Center,
-                if active { FontFace::UiBold } else { FontFace::UiRegular },
-                0.1 * s,
-            );
-        }
-
-        let (cur_label, cur_target, cur_icon) = self
-            .cfg
-            .slices
-            .get(self.selected_slice)
-            .map(|sl| {
-                (
-                    sl.label.clone(),
-                    sl.action.target_display(),
-                    sl.icon.clone(),
-                )
-            })
-            .unwrap_or_default();
-
-        y += 42.0;
-        self.push_text_input(
-            pm,
-            x0,
-            y,
-            l.content_w,
-            34.0,
-            "Label",
-            &cur_label,
-            TextFieldId::SliceLabel,
-            accent,
-            s,
-        );
-
-        y += 42.0;
-        let target_caption = match cur_kind {
-            SliceActionKind::App => "Path",
-            SliceActionKind::Url => "URL",
-            SliceActionKind::Folder => "Folder",
-            SliceActionKind::Hotkey => "Keys",
-        };
-        let browse_btn_label = match cur_kind {
-            SliceActionKind::App => "Browse",
-            SliceActionKind::Folder => "Browse",
-            SliceActionKind::Hotkey => {
-                if self.recording == Some(RecordTarget::SliceHotkey) {
-                    "Press Key..."
-                } else {
-                    "Record Key"
-                }
-            }
-            SliceActionKind::Url => "Paste URL",
-        };
-        let btn_w = 104.0;
-        let max_target_chars = ((l.content_w - btn_w - 84.0) / 7.0).clamp(28.0, 72.0) as usize;
-        let display_target = truncate_left(&cur_target, max_target_chars);
-        self.push_text_input(
-            pm,
-            x0,
-            y,
-            l.content_w - btn_w - 8.0,
-            34.0,
-            target_caption,
-            &display_target,
-            TextFieldId::SliceTarget,
-            accent,
-            s,
-        );
-        self.push_button(
-            pm,
-            x0 + l.content_w - btn_w,
-            y,
-            btn_w,
-            34.0,
-            browse_btn_label,
-            HitAction::BrowseTarget,
-            if self.recording == Some(RecordTarget::SliceHotkey) {
-                ColorRgba::rgb(0xFF, 0xC4, 0x00)
-            } else {
-                BG_CARD_HOVER
-            },
-            if self.recording == Some(RecordTarget::SliceHotkey) {
-                ColorRgba::rgb(0x0A, 0x0C, 0x10)
-            } else {
-                TEXT_PRIMARY
-            },
-            BORDER_HOVER,
-            s,
-        );
-
-        // Section 3: Clean Icon Grid (8 x 2)
-        y += 52.0;
-        draw_section_label(pm, x0, y, "ICON", s);
-        y += 16.0;
-        let icon_gap = 8.0;
-        let iw = (l.content_w - icon_gap * 7.0) / 8.0;
-        let ih = ((l.h - FOOTER_H - y - 24.0) * 0.5).clamp(38.0, 48.0);
-        for (i, &icon_name) in AVAILABLE_ICONS.iter().take(16).enumerate() {
-            let col = i % 8;
-            let row = i / 8;
-            let ix = x0 + col as f32 * (iw + icon_gap);
-            let iy = y + row as f32 * (ih + icon_gap);
-            let rect = HitRect {
-                x: ix,
-                y: iy,
-                w: iw,
-                h: ih,
-                action: HitAction::AssignIcon(i),
-            };
-            let hovered = rect.contains(self.cursor_logical.x, self.cursor_logical.y);
-            let active = cur_icon.eq_ignore_ascii_case(icon_name);
-            self.hits.push(rect);
-
-            draw_rounded_box(
-                pm,
-                ix * s,
-                iy * s,
-                iw * s,
-                ih * s,
-                7.0 * s,
-                if active {
-                    accent.with_alpha(0.16)
-                } else if hovered {
-                    BG_CARD_HOVER
-                } else {
-                    BG_CARD
-                },
-                if active { accent } else { BORDER_SUBTLE },
-                if active { 1.4 * s } else { 1.0 * s },
-            );
-            draw_icon(
-                pm,
-                icon_name,
-                (ix + iw * 0.5) * s,
-                (iy + ih * 0.5) * s,
-                18.5 * s,
-                if active { TEXT_PRIMARY } else { TEXT_SECONDARY },
-            );
-        }
-    }
-
-    /// Tab 2: Calm, balanced Shortcuts, 7 Anime Themes & Tuning
-    fn draw_tab_shortcut_theme(
-        &mut self,
-        pm: &mut Pixmap,
-        l: ResponsiveLayout,
-        accent: ColorRgba,
-        s: f32,
-    ) {
-        let mut y = l.top_y;
-        let x0 = l.left_x;
-
-        draw_section_label(pm, x0, y + 6.0, "TRIGGER SHORTCUTS", s);
-        y += 22.0;
-
-        // Primary & Fallback Trigger Cards side-by-side
-        let rec_primary = self.recording == Some(RecordTarget::PrimaryTrigger);
-        self.push_trigger_card(
-            pm,
-            x0,
-            y,
-            l.col_w,
-            56.0,
-            "Primary",
-            &self.cfg.general.trigger.to_uppercase(),
-            rec_primary,
-            HitAction::StartRecording(RecordTarget::PrimaryTrigger),
-            accent,
-            s,
-        );
-        let rec_fallback = self.recording == Some(RecordTarget::FallbackTrigger);
-        self.push_trigger_card(
-            pm,
-            x0 + l.col_w + l.col_gap,
-            y,
-            l.col_w,
-            56.0,
-            "Fallback",
-            &self.cfg.general.fallback_trigger.to_uppercase(),
-            rec_fallback,
-            HitAction::StartRecording(RecordTarget::FallbackTrigger),
-            accent,
-            s,
-        );
-
-        // Quick Preset Pills (4 equal width)
-        y += 64.0;
-        let preset_gap = 8.0;
-        let preset_w = (l.content_w - preset_gap * 3.0) / 4.0;
-        for (i, &tr) in TRIGGER_PRESETS.iter().enumerate() {
-            let bx = x0 + i as f32 * (preset_w + preset_gap);
-            let active = self.cfg.general.trigger.eq_ignore_ascii_case(tr);
-            self.push_pill_option(
-                pm,
-                bx,
-                y,
-                preset_w,
-                28.0,
-                tr,
-                active,
-                HitAction::SelectTriggerPreset(i),
-                accent,
-                s,
-            );
-        }
-
-        // Hold & Flick vs Toggle & Click
-        y += 36.0;
-        self.push_mode_card(
-            pm,
-            x0,
-            y,
-            l.col_w,
-            46.0,
-            "Hold & Flick",
-            "Hold, flick, release",
-            self.cfg.general.mode == TriggerMode::Hold,
-            HitAction::SelectMode(TriggerMode::Hold),
-            accent,
-            s,
-        );
-        self.push_mode_card(
-            pm,
-            x0 + l.col_w + l.col_gap,
-            y,
-            l.col_w,
-            46.0,
-            "Toggle & Click",
-            "Press once, then click",
-            self.cfg.general.mode == TriggerMode::Toggle,
-            HitAction::SelectMode(TriggerMode::Toggle),
-            accent,
-            s,
-        );
-
-        y += 60.0;
-        fill_rect(pm, x0 * s, y * s, l.content_w * s, 1.0 * s, BORDER_SUBTLE);
-        y += 18.0;
-
-        // Section 2: 7 Anime Themes (clean minimalist swatch cards)
-        draw_section_label(pm, x0, y, "ANIME THEMES (7)", s);
-        y += 16.0;
-
-        let card_h = 56.0;
-        let card_gap = 8.0;
-        let row1_w = (l.content_w - card_gap * 3.0) / 4.0;
-        let row2_w = (l.content_w - card_gap * 2.0) / 3.0;
-
-        for (i, &id) in ThemeId::ALL.iter().enumerate() {
-            let (cx, cy, cw) = if i < 4 {
-                (x0 + i as f32 * (row1_w + card_gap), y, row1_w)
-            } else {
-                (
-                    x0 + (i - 4) as f32 * (row2_w + card_gap),
-                    y + card_h + card_gap,
-                    row2_w,
-                )
-            };
-
-            let rect = HitRect {
-                x: cx,
-                y: cy,
-                w: cw,
-                h: card_h,
-                action: HitAction::SelectTheme(id),
-            };
-            let hovered = rect.contains(self.cursor_logical.x, self.cursor_logical.y);
-            let active = self.cfg.general.theme == id;
-            self.hits.push(rect);
-
-            draw_rounded_box(
-                pm,
-                cx * s,
-                cy * s,
-                cw * s,
-                card_h * s,
-                8.0 * s,
-                if active {
-                    BG_CARD_HOVER
-                } else if hovered {
-                    ColorRgba::rgb(0x18, 0x1D, 0x28)
-                } else {
-                    BG_CARD
-                },
-                if active { accent } else { BORDER_SUBTLE },
-                if active { 1.5 * s } else { 1.0 * s },
-            );
-
-            // 3 clean circular color swatches
-            let swatches = id.preview_swatches();
-            for (k, &sw) in swatches.iter().enumerate() {
-                let dcx = (cx + 15.0 + k as f32 * 14.0) * s;
-                let dcy = (cy + 14.0) * s;
-                draw_dot(pm, dcx, dcy, 4.6 * s, BORDER_HOVER);
-                draw_dot(pm, dcx, dcy, 3.8 * s, sw);
-            }
-
-            if active {
-                draw_dot(pm, (cx + cw - 12.0) * s, (cy + 14.0) * s, 3.2 * s, accent);
-            }
-
-            draw_text_styled(
-                pm,
-                id.short_name(),
-                (cx + 11.0) * s,
-                (cy + 32.0) * s,
-                11.4 * s,
-                if active { TEXT_PRIMARY } else { ColorRgba::rgb(0xDD, 0xE2, 0xEC) },
-                TextAlign::Left,
-                FontFace::UiBold,
-                0.15 * s,
-            );
-            draw_text_styled(
-                pm,
-                id.subtitle(),
-                (cx + 11.0) * s,
-                (cy + 46.0) * s,
-                8.8 * s,
-                if active { accent } else { TEXT_MUTED },
-                TextAlign::Left,
-                FontFace::UiRegular,
-                0.1 * s,
-            );
-        }
-
-        y += card_h * 2.0 + card_gap + 16.0;
-        fill_rect(pm, x0 * s, y * s, l.content_w * s, 1.0 * s, BORDER_SUBTLE);
-        y += 18.0;
-
-        // Section 3: Wheel Size & Audio
-        draw_section_label(pm, x0, y, "TUNING & AUDIO", s);
-        y += 18.0;
-
-        self.push_slider(
-            pm,
-            x0,
-            y,
-            l.col_w,
-            "Deadzone",
-            &format!("{:.0} px", self.cfg.wheel.radius_inner),
-            (self.cfg.wheel.radius_inner - 24.0) / 34.0,
-            SliderId::Deadzone,
-            accent,
-            s,
-        );
-        self.push_slider(
-            pm,
-            x0 + l.col_w + l.col_gap,
-            y,
-            l.col_w,
-            "Wheel Size",
-            &format!("{:.0} px", self.cfg.wheel.radius_outer),
-            (self.cfg.wheel.radius_outer - 112.0) / 44.0,
-            SliderId::WheelRadius,
-            accent,
-            s,
-        );
-
-        y += 46.0;
-        let toml_w = 112.0;
-        self.push_slider(
-            pm,
-            x0,
-            y,
-            l.content_w - toml_w - 12.0,
-            "Sound Volume",
-            &format!("{:.0}%", self.cfg.general.sfx_volume * 100.0),
-            self.cfg.general.sfx_volume,
-            SliderId::SfxVolume,
-            accent,
-            s,
-        );
-        self.push_ghost_btn(
-            pm,
-            x0 + l.content_w - toml_w,
-            y + 4.0,
-            toml_w,
-            30.0,
-            "Open TOML",
-            HitAction::OpenConfigFile,
-            s,
-        );
-
-        y += 46.0;
-        self.push_toggle_switch(
-            pm,
-            x0,
-            y,
-            l.col_w,
-            38.0,
-            "Outer Ring",
-            self.cfg.wheel.show_telemetry_ring,
-            HitAction::ToggleCompass,
-            accent,
-            s,
-        );
-        self.push_toggle_switch(
-            pm,
-            x0 + l.col_w + l.col_gap,
-            y,
-            l.col_w,
-            38.0,
-            "Sound Effects",
-            self.cfg.general.sfx_enabled,
-            HitAction::ToggleSfx,
-            accent,
-            s,
-        );
-    }
-
-    /// Serene, gallery-grade interactive preview stage framed cleanly inside the right pane.
-    fn draw_right_stage(&mut self, pm: &mut Pixmap, l: ResponsiveLayout, accent: ColorRgba, s: f32) {
-        draw_rounded_box(
-            pm,
-            l.card_x * s,
-            l.card_y * s,
-            l.card_w * s,
-            l.card_h * s,
-            12.0 * s,
-            BG_PANEL,
-            BORDER_SUBTLE,
-            1.0 * s,
-        );
-        draw_text_styled(
-            pm,
-            "Live Preview",
-            (l.card_x + 22.0) * s,
-            (l.card_y + 22.0) * s,
-            12.2 * s,
-            TEXT_PRIMARY,
-            TextAlign::Left,
-            FontFace::UiBold,
-            0.1 * s,
-        );
-        draw_text_styled(
-            pm,
-            "Move cursor over the wheel to test feel",
-            (l.card_x + 22.0) * s,
-            (l.card_y + 39.0) * s,
+            (l.w - 220.0) * s,
             10.6 * s,
-            TEXT_MUTED,
-            TextAlign::Left,
-            FontFace::UiRegular,
-            0.05 * s,
-        );
-
-        self.draw_stage_dynamic_only(pm, l, accent, s);
-    }
-
-    /// Ultra-fast partial redraw of ONLY the inner preview wheel & summary inside the stage card.
-    fn draw_stage_dynamic_only(
-        &mut self,
-        pm: &mut Pixmap,
-        l: ResponsiveLayout,
-        accent: ColorRgba,
-        s: f32,
-    ) {
-        // Clear only the dynamic wheel + caption interior (preserves stage card border & header!)
-        fill_rect(
-            pm,
-            (l.card_x + 4.0) * s,
-            (l.card_y + 52.0) * s,
-            (l.card_w - 8.0) * s,
-            (l.card_h - 60.0) * s,
-            BG_PANEL,
-        );
-
-        let wheel_state = self.preview_fsm.render_state(&self.cfg);
-        let eff_scale = (s * l.wheel_fit).clamp(0.75, 3.0);
-        let side = wheel_pixmap_dimensions(eff_scale);
-        let needs_wheel_alloc = self
-            .wheel_pm
-            .as_ref()
-            .map(|p| p.width() != side)
-            .unwrap_or(true);
-        if needs_wheel_alloc {
-            self.wheel_pm = Pixmap::new(side, side);
-        }
-        if let Some(wheel_pm) = self.wheel_pm.as_mut() {
-            render_wheel_into(wheel_pm, &wheel_state, &self.cfg, eff_scale);
-            let wx = (l.wheel_cx * s - WHEEL_HALF_EXTENT * eff_scale).round() as i32;
-            let wy = (l.wheel_cy * s - WHEEL_HALF_EXTENT * eff_scale).round() as i32;
-            blit_pixmap_over(pm, wheel_pm, wx, wy);
-        }
-
-        // Quiet bottom summary inside stage card
-        let summary_y = l.card_y + l.card_h - 22.0;
-        let locked = wheel_state
-            .hovered_index
-            .and_then(|i| self.cfg.slices.get(i))
-            .map(|sl| sl.label.as_str())
-            .unwrap_or("Center");
-        let summary = format!(
-            "{}  •  {} / {}  •  {:?}",
-            locked,
-            self.cfg.general.trigger.to_uppercase(),
-            self.cfg.general.fallback_trigger.to_uppercase(),
-            self.cfg.general.mode
-        );
-        draw_text_styled(
-            pm,
-            &summary,
-            l.wheel_cx * s,
-            summary_y * s,
-            10.8 * s,
-            if wheel_state.hovered_index.is_some() {
-                accent
-            } else {
-                TEXT_MUTED
-            },
-            TextAlign::Center,
-            FontFace::Mono,
-            0.2 * s,
-        );
-    }
-
-    // --- Minimalist, HD Interactive Widgets ---
-
-    #[allow(clippy::too_many_arguments)]
-    fn push_text_input(
-        &mut self,
-        pm: &mut Pixmap,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        caption: &str,
-        value: &str,
-        id: TextFieldId,
-        accent: ColorRgba,
-        s: f32,
-    ) {
-        let rect = HitRect {
-            x,
-            y,
-            w,
-            h,
-            action: HitAction::FocusTextField(id),
-        };
-        let focused = self.focused_field == Some(id);
-        let hovered = rect.contains(self.cursor_logical.x, self.cursor_logical.y);
-        self.hits.push(rect);
-
-        draw_rounded_box(
-            pm,
-            x * s,
-            y * s,
-            w * s,
-            h * s,
-            7.0 * s,
-            BG_INPUT,
-            if focused {
-                accent
-            } else if hovered {
-                BORDER_HOVER
-            } else {
-                BORDER_SUBTLE
-            },
-            if focused { 1.5 * s } else { 1.0 * s },
-        );
-
-        draw_text_styled(
-            pm,
-            caption,
-            (x + 12.0) * s,
-            (y + h * 0.5) * s,
-            10.8 * s,
-            if focused { accent } else { TEXT_MUTED },
-            TextAlign::Left,
-            FontFace::UiBold,
-            0.1 * s,
-        );
-
-        let display_val = if focused {
-            format!("{value}|")
-        } else if value.is_empty() {
-            "Click to type...".to_string()
-        } else {
-            value.to_string()
-        };
-        draw_text_styled(
-            pm,
-            &display_val,
-            (x + 62.0) * s,
-            (y + h * 0.5) * s,
-            11.4 * s,
-            if value.is_empty() && !focused {
-                TEXT_MUTED
-            } else {
-                TEXT_PRIMARY
-            },
-            TextAlign::Left,
-            FontFace::Mono,
-            0.1 * s,
-        );
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn push_trigger_card(
-        &mut self,
-        pm: &mut Pixmap,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        label: &str,
-        current_key: &str,
-        is_recording: bool,
-        action: HitAction,
-        accent: ColorRgba,
-        s: f32,
-    ) {
-        let rect = HitRect { x, y, w, h, action };
-        let hovered = rect.contains(self.cursor_logical.x, self.cursor_logical.y);
-        self.hits.push(rect);
-
-        let rec_amber = ColorRgba::rgb(0xFF, 0xC4, 0x00);
-        draw_rounded_box(
-            pm,
-            x * s,
-            y * s,
-            w * s,
-            h * s,
-            8.0 * s,
-            if is_recording {
-                ColorRgba::rgb(0x23, 0x1D, 0x10)
-            } else if hovered {
-                BG_CARD_HOVER
-            } else {
-                BG_CARD
-            },
-            if is_recording {
-                rec_amber
-            } else if hovered {
-                BORDER_HOVER
-            } else {
-                BORDER_SUBTLE
-            },
-            if is_recording { 1.5 * s } else { 1.0 * s },
-        );
-
-        draw_text_styled(
-            pm,
-            label,
-            (x + 12.0) * s,
-            (y + 15.0) * s,
-            10.5 * s,
-            if is_recording { rec_amber } else { TEXT_SECONDARY },
-            TextAlign::Left,
             FontFace::UiRegular,
             0.05 * s,
         );
         draw_text_styled(
             pm,
-            if is_recording { "Recording..." } else { "Edit" },
-            (x + w - 12.0) * s,
-            (y + 15.0) * s,
-            10.2 * s,
-            if is_recording {
-                rec_amber
-            } else if hovered {
-                accent
-            } else {
-                TEXT_MUTED
-            },
-            TextAlign::Right,
-            FontFace::UiBold,
-            0.05 * s,
-        );
-
-        let key_txt = if is_recording {
-            "Press key / Mouse4..."
-        } else {
-            current_key
-        };
-        draw_rounded_box(
-            pm,
-            (x + 10.0) * s,
-            (y + 27.0) * s,
-            (w - 20.0) * s,
-            22.0 * s,
-            5.0 * s,
-            BG_INPUT,
-            if is_recording { rec_amber } else { BORDER_SUBTLE },
-            1.0 * s,
-        );
-        draw_text_styled(
-            pm,
-            key_txt,
-            (x + w * 0.5) * s,
-            (y + 38.0) * s,
-            11.0 * s,
-            if is_recording { rec_amber } else { TEXT_PRIMARY },
-            TextAlign::Center,
-            FontFace::Mono,
-            0.3 * s,
-        );
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn push_pill_option(
-        &mut self,
-        pm: &mut Pixmap,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        label: &str,
-        active: bool,
-        action: HitAction,
-        accent: ColorRgba,
-        s: f32,
-    ) {
-        let rect = HitRect { x, y, w, h, action };
-        let hovered = rect.contains(self.cursor_logical.x, self.cursor_logical.y);
-        self.hits.push(rect);
-
-        draw_rounded_box(
-            pm,
-            x * s,
-            y * s,
-            w * s,
-            h * s,
-            6.0 * s,
-            if active {
-                accent.with_alpha(0.16)
-            } else if hovered {
-                BG_CARD_HOVER
-            } else {
-                BG_CARD
-            },
-            if active {
-                accent
-            } else if hovered {
-                BORDER_HOVER
-            } else {
-                BORDER_SUBTLE
-            },
-            if active { 1.3 * s } else { 1.0 * s },
-        );
-        draw_text_styled(
-            pm,
-            label,
-            (x + w * 0.5) * s,
-            (y + h * 0.5) * s,
-            10.8 * s,
-            if active { TEXT_PRIMARY } else { TEXT_SECONDARY },
-            TextAlign::Center,
-            FontFace::Mono,
-            0.15 * s,
-        );
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn push_mode_card(
-        &mut self,
-        pm: &mut Pixmap,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        title: &str,
-        subtitle: &str,
-        active: bool,
-        action: HitAction,
-        accent: ColorRgba,
-        s: f32,
-    ) {
-        let rect = HitRect { x, y, w, h, action };
-        let hovered = rect.contains(self.cursor_logical.x, self.cursor_logical.y);
-        self.hits.push(rect);
-
-        draw_rounded_box(
-            pm,
-            x * s,
-            y * s,
-            w * s,
-            h * s,
-            8.0 * s,
-            if active {
-                BG_CARD_HOVER
-            } else if hovered {
-                ColorRgba::rgb(0x18, 0x1D, 0x28)
-            } else {
-                BG_CARD
-            },
-            if active { accent } else { BORDER_SUBTLE },
-            if active { 1.4 * s } else { 1.0 * s },
-        );
-        draw_text_styled(
-            pm,
-            title,
-            (x + 12.0) * s,
-            (y + 16.0) * s,
-            12.0 * s,
-            if active { TEXT_PRIMARY } else { TEXT_SECONDARY },
-            TextAlign::Left,
-            FontFace::UiBold,
-            0.1 * s,
-        );
-        draw_text_styled(
-            pm,
-            subtitle,
-            (x + 12.0) * s,
-            (y + 33.0) * s,
-            10.2 * s,
-            TEXT_MUTED,
-            TextAlign::Left,
-            FontFace::UiRegular,
-            0.05 * s,
-        );
-        if active {
-            draw_dot(pm, (x + w - 13.0) * s, (y + 16.0) * s, 3.2 * s, accent);
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn push_slider(
-        &mut self,
-        pm: &mut Pixmap,
-        x: f32,
-        y: f32,
-        w: f32,
-        label: &str,
-        value_txt: &str,
-        norm: f32,
-        id: SliderId,
-        accent: ColorRgba,
-        s: f32,
-    ) {
-        let norm = norm.clamp(0.0, 1.0);
-        draw_text_styled(
-            pm,
-            label,
-            x * s,
-            (y + 8.0) * s,
-            11.0 * s,
+            &status_fit,
+            29.0 * s,
+            (fy + FOOTER_H * 0.5) * s,
+            10.6 * s,
             TEXT_SECONDARY,
             TextAlign::Left,
             FontFace::UiRegular,
@@ -2177,207 +1703,63 @@ impl StudioApp {
         );
         draw_text_styled(
             pm,
-            value_txt,
-            (x + w) * s,
-            (y + 8.0) * s,
-            10.6 * s,
-            TEXT_PRIMARY,
-            TextAlign::Right,
-            FontFace::Mono,
-            0.1 * s,
-        );
-
-        let track_y = y + 23.0;
-        let track_h = 6.0;
-        self.sliders.push(SliderHit {
-            x,
-            y: track_y,
-            w,
-            h: track_h,
-            id,
-        });
-
-        draw_rounded_box(
-            pm,
-            x * s,
-            track_y * s,
-            w * s,
-            track_h * s,
-            3.0 * s,
-            ColorRgba::rgb(0x1D, 0x23, 0x30),
-            ColorRgba::new(0, 0, 0, 0),
-            0.0,
-        );
-        if w * norm > 2.0 {
-            draw_rounded_box(
-                pm,
-                x * s,
-                track_y * s,
-                (w * norm) * s,
-                track_h * s,
-                3.0 * s,
-                accent,
-                ColorRgba::new(0, 0, 0, 0),
-                0.0,
-            );
-        }
-        let thumb_cx = (x + w * norm) * s;
-        let thumb_cy = (track_y + track_h * 0.5) * s;
-        draw_dot(pm, thumb_cx, thumb_cy, 7.2 * s, ColorRgba::rgb(0x0B, 0x0D, 0x11));
-        draw_dot(pm, thumb_cx, thumb_cy, 5.8 * s, TEXT_PRIMARY);
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn push_toggle_switch(
-        &mut self,
-        pm: &mut Pixmap,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        label: &str,
-        on: bool,
-        action: HitAction,
-        accent: ColorRgba,
-        s: f32,
-    ) {
-        let rect = HitRect { x, y, w, h, action };
-        let hovered = rect.contains(self.cursor_logical.x, self.cursor_logical.y);
-        self.hits.push(rect);
-
-        draw_rounded_box(
-            pm,
-            x * s,
-            y * s,
-            w * s,
-            h * s,
-            8.0 * s,
-            if hovered { BG_CARD_HOVER } else { BG_CARD },
-            if hovered { BORDER_HOVER } else { BORDER_SUBTLE },
-            1.0 * s,
-        );
-        draw_text_styled(
-            pm,
-            label,
-            (x + 12.0) * s,
-            (y + h * 0.5) * s,
-            11.4 * s,
-            TEXT_PRIMARY,
-            TextAlign::Left,
-            FontFace::UiRegular,
-            0.05 * s,
-        );
-
-        let sw_w = 38.0;
-        let sw_h = 20.0;
-        let sw_x = x + w - sw_w - 12.0;
-        let sw_y = y + (h - sw_h) * 0.5;
-        draw_rounded_box(
-            pm,
-            sw_x * s,
-            sw_y * s,
-            sw_w * s,
-            sw_h * s,
+            "Ctrl+S Save  ·  Ctrl+Z Undo",
+            (l.w - 18.0) * s,
+            (fy + FOOTER_H * 0.5) * s,
             10.0 * s,
-            if on { accent } else { ColorRgba::rgb(0x24, 0x2B, 0x3A) },
-            ColorRgba::new(0, 0, 0, 0),
-            0.0,
+            TEXT_MUTED,
+            TextAlign::Right,
+            FontFace::Mono,
+            0.05 * s,
         );
-        let knob_cx = if on {
-            (sw_x + sw_w - 10.0) * s
-        } else {
-            (sw_x + 10.0) * s
-        };
-        draw_dot(
-            pm,
-            knob_cx,
-            (sw_y + sw_h * 0.5) * s,
-            7.2 * s,
-            if on {
-                ColorRgba::rgb(0x0B, 0x0D, 0x11)
+    }
+
+    fn update_cursor_icon(&mut self, lx: f32, ly: f32) {
+        let next = if let Some(hit) = self.hits.iter().find(|h| h.contains(lx, ly)) {
+            if hit.is_text {
+                CursorIcon::Text
             } else {
-                TEXT_SECONDARY
-            },
-        );
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn push_ghost_btn(
-        &mut self,
-        pm: &mut Pixmap,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        label: &str,
-        action: HitAction,
-        s: f32,
-    ) {
-        self.push_button(
-            pm,
-            x,
-            y,
-            w,
-            h,
-            label,
-            action,
-            BG_CARD,
-            TEXT_SECONDARY,
-            BORDER_SUBTLE,
-            s,
-        );
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn push_button(
-        &mut self,
-        pm: &mut Pixmap,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        label: &str,
-        action: HitAction,
-        bg: ColorRgba,
-        fg: ColorRgba,
-        border: ColorRgba,
-        s: f32,
-    ) {
-        let rect = HitRect { x, y, w, h, action };
-        let hovered = rect.contains(self.cursor_logical.x, self.cursor_logical.y);
-        self.hits.push(rect);
-
-        let fill = if hovered {
-            ColorRgba::rgb(
-                bg.r.saturating_add(14),
-                bg.g.saturating_add(14),
-                bg.b.saturating_add(14),
-            )
+                CursorIcon::Pointer
+            }
+        } else if self.sliders.iter().any(|sl| sl.contains(lx, ly))
+            || self.hit_test_preview_wheel(lx, ly).is_some()
+        {
+            CursorIcon::Pointer
         } else {
-            bg
+            CursorIcon::Default
         };
-        draw_rounded_box(
-            pm,
-            x * s,
-            y * s,
-            w * s,
-            h * s,
-            7.0 * s,
-            fill,
-            if hovered { BORDER_HOVER } else { border },
-            1.0 * s,
+        if next != self.last_cursor_icon {
+            self.last_cursor_icon = next;
+            if let Some(win) = &self.window {
+                win.set_cursor(next);
+            }
+        }
+    }
+
+    /// Maps a click/hover on the right Live Preview Wheel directly to a slice index (or `Some(usize::MAX)` for center hub).
+    fn hit_test_preview_wheel(&self, lx: f32, ly: f32) -> Option<usize> {
+        let l = self.layout;
+        if !(l.card_x..=l.card_x + l.card_w).contains(&lx)
+            || !(l.card_y + 47.0..=l.card_y + l.card_h - 30.0).contains(&ly)
+        {
+            return None;
+        }
+        let mapped = Point2D::new(
+            l.wheel_cx + (lx - l.wheel_cx) / l.wheel_fit,
+            l.wheel_cy + (ly - l.wheel_cy) / l.wheel_fit,
         );
-        draw_text_styled(
-            pm,
-            label,
-            (x + w * 0.5) * s,
-            (y + h * 0.5) * s,
-            11.2 * s,
-            fg,
-            TextAlign::Center,
-            FontFace::UiBold,
-            0.15 * s,
-        );
+        let (dist, angle) = polar_from_center(Point2D::new(l.wheel_cx, l.wheel_cy), mapped);
+        if dist <= self.cfg.wheel.radius_inner {
+            return if self.editing_submenu.is_some() {
+                Some(usize::MAX)
+            } else {
+                None
+            };
+        }
+        if dist <= self.cfg.wheel.radius_outer + 14.0 {
+            return sector_index(angle, self.active_slices().len());
+        }
+        None
     }
 }
 
@@ -2409,15 +1791,56 @@ impl ApplicationHandler for StudioApp {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                if self.recording.is_some() {
+                    self.set_recording(None);
+                }
+                if self.unsaved && self.cfg.general.auto_save {
+                    self.save_now(true);
+                }
+                event_loop.exit();
+            }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                self.scroll_y = 0.0;
+                self.dragging_slider = None;
                 self.ui_dirty = true;
+                if let Some(win) = &self.window {
+                    win.request_redraw();
+                }
+            }
+            WindowEvent::Focused(focused) => {
+                if !focused {
+                    self.dragging_slider = None;
+                } else if let Some(win) = &self.window {
+                    win.request_redraw();
+                }
+            }
+            WindowEvent::Occluded(false) => {
+                if let Some(win) = &self.window {
+                    win.request_redraw();
+                }
             }
             WindowEvent::ModifiersChanged(mods) => {
                 self.modifiers = mods;
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 self.handle_keyboard(event);
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let l = self.layout;
+                let in_inspector = (l.insp_x..=l.insp_x + l.insp_w).contains(&self.cursor_logical.x)
+                    && (l.body_y..=l.body_y + l.insp_h).contains(&self.cursor_logical.y);
+                if in_inspector && self.max_scroll > 0.0 {
+                    let dy = match delta {
+                        MouseScrollDelta::LineDelta(_, y) => -y * 34.0,
+                        MouseScrollDelta::PixelDelta(pos) => -(pos.y as f32),
+                    };
+                    let next = (self.scroll_y + dy).clamp(0.0, self.max_scroll);
+                    if (next - self.scroll_y).abs() > 0.5 {
+                        self.scroll_y = next;
+                        self.ui_dirty = true;
+                    }
+                }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 if let Some(win) = &self.window {
@@ -2433,21 +1856,23 @@ impl ApplicationHandler for StudioApp {
                         return;
                     }
 
-                    // Only mark chrome dirty when the hovered interactive button actually changes!
-                    let new_hover = self.hits.iter().position(|h| h.contains(lx, ly));
+                    self.update_cursor_icon(lx, ly);
+
+                    let new_hover = self.hits.iter().rposition(|h| h.contains(lx, ly));
                     if new_hover != self.last_hovered_hit {
                         self.last_hovered_hit = new_hover;
                         self.ui_dirty = true;
                     }
 
                     let l = self.layout;
-                    if (l.stage_x..=l.stage_x + l.stage_w).contains(&lx)
-                        && (l.stage_y..=l.stage_y + l.stage_h).contains(&ly)
-                    {
-                        // Map cursor smoothly relative to the responsive wheel fit scale!
+                    let in_stage = (l.card_x..=l.card_x + l.card_w).contains(&lx)
+                        && (l.card_y + 47.0..=l.card_y + l.card_h - 30.0).contains(&ly);
+                    if in_stage {
+                        self.cursor_in_stage = true;
+                        let ratio = self.preview_fsm.active_scale() / l.wheel_fit.max(0.1);
                         let mapped = Point2D::new(
-                            l.wheel_cx + (lx - l.wheel_cx) / l.wheel_fit,
-                            l.wheel_cy + (ly - l.wheel_cy) / l.wheel_fit,
+                            l.wheel_cx + (lx - l.wheel_cx) * ratio,
+                            l.wheel_cy + (ly - l.wheel_cy) * ratio,
                         );
                         let now_ms = self.start_time.elapsed().as_millis() as u64;
                         let cmds = self.preview_fsm.handle(
@@ -2466,6 +1891,17 @@ impl ApplicationHandler for StudioApp {
                                 );
                             }
                         }
+                    } else if self.cursor_in_stage {
+                        // Cleanly un-hover the preview wheel when mouse leaves the stage!
+                        self.cursor_in_stage = false;
+                        let now_ms = self.start_time.elapsed().as_millis() as u64;
+                        let _ = self.preview_fsm.handle(
+                            GestureEvent::PointerMoved {
+                                cursor: Point2D::new(l.wheel_cx, l.wheel_cy),
+                                now_ms,
+                            },
+                            &self.cfg,
+                        );
                     }
                 }
             }
@@ -2474,7 +1910,16 @@ impl ApplicationHandler for StudioApp {
                 button: MouseButton::Left,
                 ..
             } => {
-                self.dragging_slider = None;
+                if let Some(sid) = self.dragging_slider.take()
+                    && sid == SliderId::SfxVolume
+                {
+                    // Play a crisp preview sound on release so user immediately hears the volume!
+                    self.sfx.play(
+                        SfxCue::SectorTick { index: 3 },
+                        self.cfg.general.sfx_enabled,
+                        self.cfg.general.sfx_volume,
+                    );
+                }
             }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
@@ -2485,11 +1930,9 @@ impl ApplicationHandler for StudioApp {
                     && target != RecordTarget::SliceHotkey
                 {
                     let captured = match button {
-                        MouseButton::Back => Some("Mouse4"),
-                        MouseButton::Forward => Some("Mouse5"),
+                        MouseButton::Back | MouseButton::Other(4) => Some("Mouse4"),
+                        MouseButton::Forward | MouseButton::Other(5) => Some("Mouse5"),
                         MouseButton::Middle => Some("Middle"),
-                        MouseButton::Other(4) => Some("Mouse4"),
-                        MouseButton::Other(5) => Some("Mouse5"),
                         _ => None,
                     };
                     if let Some(name) = captured {
@@ -2502,30 +1945,53 @@ impl ApplicationHandler for StudioApp {
                     return;
                 }
 
-                if let Some(sl) = self
-                    .sliders
-                    .iter()
-                    .find(|s| s.contains(self.cursor_logical.x, self.cursor_logical.y))
-                    .copied()
-                {
-                    self.dragging_slider = Some(sl.id);
-                    self.focused_field = None;
-                    self.apply_slider_value(sl.id, sl.normalized(self.cursor_logical.x));
+                let lx = self.cursor_logical.x;
+                let ly = self.cursor_logical.y;
+
+                // Block clicks inside footer bar
+                let in_footer = ly >= self.layout.h - FOOTER_H;
+                if in_footer {
                     return;
                 }
 
+                // Prefer topbar hits (drawn last) over any underlying clipped hits
                 if let Some(hit) = self
                     .hits
                     .iter()
-                    .find(|h| h.contains(self.cursor_logical.x, self.cursor_logical.y))
+                    .rev()
+                    .find(|h| h.contains(lx, ly))
                     .copied()
                 {
                     self.handle_action(hit.action);
                     return;
                 }
 
+                if let Some(sl) = self
+                    .sliders
+                    .iter()
+                    .find(|s| s.contains(lx, ly))
+                    .copied()
+                {
+                    self.push_undo_snapshot();
+                    self.dragging_slider = Some(sl.id);
+                    self.focused_field = None;
+                    self.apply_slider_value(sl.id, sl.normalized(lx));
+                    return;
+                }
+
+                // Direct spatial manipulation: click any slice on the Live Preview Wheel to edit it!
+                if let Some(wheel_hit) = self.hit_test_preview_wheel(lx, ly) {
+                    if wheel_hit == usize::MAX {
+                        self.handle_action(HitAction::ExitSubMenu);
+                    } else {
+                        self.tab = StudioTab::WheelSlots;
+                        self.handle_action(HitAction::SelectSlice(wheel_hit));
+                    }
+                    return;
+                }
+
                 self.focused_field = None;
-                self.recording = None;
+                self.set_recording(None);
                 self.ui_dirty = true;
             }
             WindowEvent::RedrawRequested => {
@@ -2536,8 +2002,20 @@ impl ApplicationHandler for StudioApp {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // Flush pending debounced auto-save immediately when deadline elapses (prevents WaitUntil past spin-loop!)
+        if let Some(due) = self.auto_save_due
+            && Instant::now() >= due
+        {
+            if self.unsaved && self.cfg.general.auto_save {
+                self.save_now(true);
+            } else {
+                self.auto_save_due = None;
+            }
+        }
+
         if self.ui_dirty || self.preview_fsm.needs_redraw() {
-            let min_interval = Duration::from_micros(8000); // Smooth 120 FPS cap (prevents 1000Hz mouse flood!)
+            // Smooth 60 FPS cap prevents fullscreen software BitBlt thrashing!
+            let min_interval = Duration::from_millis(16);
             let elapsed = self.last_redraw_at.elapsed();
             if elapsed >= min_interval {
                 if let Some(win) = &self.window {
@@ -2549,8 +2027,64 @@ impl ApplicationHandler for StudioApp {
                     self.last_redraw_at + min_interval,
                 ));
             }
+        } else if let Some(due) = self.auto_save_due {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(due));
         } else {
             event_loop.set_control_flow(ControlFlow::Wait);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn studio_renders_all_4_tabs_at_min_and_maximized_resolutions() {
+        let mut cfg = OrbitzConfig::default();
+        cfg.general.auto_save = false;
+        let test_cfg_path = std::env::temp_dir().join("orbitz-studio-render-test.toml");
+        for tab in [
+            StudioTab::WheelSlots,
+            StudioTab::ThemesLook,
+            StudioTab::Triggers,
+            StudioTab::Preferences,
+        ] {
+            for (w, h) in [(MIN_W, MIN_H), (DEFAULT_W, DEFAULT_H), (1920.0, 1080.0)] {
+                let mut app = StudioApp::new(test_cfg_path.clone(), cfg.clone());
+                app.tab = tab;
+                let layout = ResponsiveLayout::compute(
+                    w,
+                    h,
+                    cfg.wheel.surface_logical_size(),
+                    cfg.wheel.scale,
+                );
+                app.recenter_preview_fsm(layout);
+                let mut pm = Pixmap::new(w as u32, h as u32).unwrap();
+                app.draw_scene(&mut pm, layout, 1.0);
+                assert!(!app.hits.is_empty());
+                assert!(pm.data().iter().any(|&b| b != 0));
+            }
+        }
+    }
+
+    #[test]
+    fn switching_action_type_preserves_previous_draft() {
+        let mut cfg = OrbitzConfig::default();
+        cfg.general.auto_save = false;
+        cfg.slices[3].action = ActionConfig::OpenUrl {
+            url: "https://example.com".to_string(),
+        };
+        let test_cfg_path = std::env::temp_dir().join("orbitz-studio-draft-test.toml");
+        let mut app = StudioApp::new(test_cfg_path, cfg);
+        app.selected_slice = 3;
+        assert_eq!(app.current_slice_kind(), SliceActionKind::Url);
+        app.handle_action(HitAction::SetSliceKind(SliceActionKind::App));
+        assert_eq!(app.current_slice_kind(), SliceActionKind::App);
+        app.handle_action(HitAction::SetSliceKind(SliceActionKind::Url));
+        assert_eq!(
+            app.cfg.slices[3].action.target_display(),
+            "https://example.com"
+        );
     }
 }

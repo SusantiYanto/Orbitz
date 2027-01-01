@@ -1,11 +1,14 @@
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.2.0"
 #endif
 #ifndef AppArch
   #define AppArch "x64"
 #endif
 #ifndef BinaryPath
   #define BinaryPath "..\..\target\release\orbitz.exe"
+#endif
+#ifndef OutputName
+  #define OutputName "Orbitz-Setup-v" + AppVersion + "-win64"
 #endif
 
 [Setup]
@@ -21,7 +24,7 @@ DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=..\..\dist
-OutputBaseFilename=Orbitz_{#AppVersion}_windows-{#AppArch}-setup
+OutputBaseFilename={#OutputName}
 SetupIconFile=..\..\assets\orbitz.ico
 UninstallDisplayIcon={app}\orbitz.exe
 Compression=lzma2/max
@@ -54,7 +57,7 @@ Name: "{group}\Uninstall Orbitz"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Orbitz"; Filename: "{app}\orbitz.exe"; Tasks: desktopicon; IconFilename: "{app}\orbitz.exe"
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Orbitz"; ValueData: """{app}\orbitz.exe"""; Tasks: autostart; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Orbitz"; ValueData: """{app}\orbitz.exe"" --background"; Tasks: autostart; Flags: uninsdeletevalue
 
 [Run]
 Filename: "{app}\orbitz.exe"; Description: "Launch Orbitz"; Flags: nowait postinstall skipifsilent

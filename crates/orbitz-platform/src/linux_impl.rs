@@ -230,6 +230,47 @@ impl LinuxRuntime {
     }
 }
 
+fn normalize_x11_keysym_name(up: &str) -> Option<&'static str> {
+    match up {
+        "SPACE" => Some("space"),
+        "ENTER" | "RETURN" => Some("Return"),
+        "TAB" => Some("Tab"),
+        "ESC" | "ESCAPE" => Some("Escape"),
+        "BACKSPACE" => Some("BackSpace"),
+        "DELETE" | "DEL" => Some("Delete"),
+        "INSERT" | "INS" => Some("Insert"),
+        "HOME" => Some("Home"),
+        "END" => Some("End"),
+        "PAGEUP" | "PGUP" => Some("Page_Up"),
+        "PAGEDOWN" | "PGDN" => Some("Page_Down"),
+        "LEFT" => Some("Left"),
+        "RIGHT" => Some("Right"),
+        "UP" => Some("Up"),
+        "DOWN" => Some("Down"),
+        "PRINT" | "PRINTSCREEN" | "PRTSC" => Some("Print"),
+        "." | "PERIOD" | "DOT" => Some("period"),
+        "," | "COMMA" => Some("comma"),
+        "+" | "PLUS" => Some("plus"),
+        "-" | "MINUS" => Some("minus"),
+        "=" | "EQUALS" | "EQUAL" => Some("equal"),
+        "/" | "SLASH" => Some("slash"),
+        "\\" | "BACKSLASH" => Some("backslash"),
+        ";" | "SEMICOLON" => Some("semicolon"),
+        "'" | "APOSTROPHE" | "QUOTE" => Some("apostrophe"),
+        "[" | "LBRACKET" => Some("bracketleft"),
+        "]" | "RBRACKET" => Some("bracketright"),
+        "`" | "GRAVE" | "BACKQUOTE" => Some("grave"),
+        "MEDIA_PLAY_PAUSE" => Some("XF86AudioPlay"),
+        "MEDIA_NEXT" => Some("XF86AudioNext"),
+        "MEDIA_PREV" => Some("XF86AudioPrev"),
+        "VOLUME_UP" => Some("XF86AudioRaiseVolume"),
+        "VOLUME_DOWN" => Some("XF86AudioLowerVolume"),
+        "VOLUME_MUTE" => Some("XF86AudioMute"),
+        "MIC_MUTE" => Some("XF86AudioMicMute"),
+        _ => None,
+    }
+}
+
 fn build_wtype_args(keys: &[String]) -> Vec<String> {
     let mut mods: Vec<&'static str> = Vec::new();
     let mut tap_keys: Vec<String> = Vec::new();
@@ -240,14 +281,10 @@ fn build_wtype_args(keys: &[String]) -> Vec<String> {
             "ALT" | "OPTION" | "OPT" => mods.push("alt"),
             "SHIFT" => mods.push("shift"),
             "WIN" | "SUPER" | "META" | "CMD" => mods.push("logo"),
-            "SPACE" => tap_keys.push("space".to_string()),
-            "ENTER" | "RETURN" => tap_keys.push("Return".to_string()),
-            "TAB" => tap_keys.push("Tab".to_string()),
-            "ESC" | "ESCAPE" => tap_keys.push("Escape".to_string()),
-            "." | "PERIOD" | "DOT" => tap_keys.push("period".to_string()),
-            "," | "COMMA" => tap_keys.push("comma".to_string()),
             other if !other.is_empty() => {
-                if other.len() == 1 {
+                if let Some(sym) = normalize_x11_keysym_name(other) {
+                    tap_keys.push(sym.to_string());
+                } else if other.len() == 1 {
                     tap_keys.push(other.to_ascii_lowercase());
                 } else {
                     tap_keys.push(other.to_string());
@@ -285,13 +322,18 @@ fn build_xdotool_chord(keys: &[String]) -> String {
                 "ALT" | "OPTION" | "OPT" => Some("alt".to_string()),
                 "SHIFT" => Some("shift".to_string()),
                 "WIN" | "SUPER" | "META" | "CMD" => Some("super".to_string()),
-                "SPACE" => Some("space".to_string()),
-                "ENTER" | "RETURN" => Some("Return".to_string()),
-                "TAB" => Some("Tab".to_string()),
-                "ESC" | "ESCAPE" => Some("Escape".to_string()),
-                "." | "PERIOD" | "DOT" => Some("period".to_string()),
-                "," | "COMMA" => Some("comma".to_string()),
-                other if !other.is_empty() => Some(other.to_ascii_lowercase()),
+                other if !other.is_empty() => {
+                    if let Some(sym) = normalize_x11_keysym_name(other) {
+                        Some(sym.to_string())
+                    } else if other.starts_with('F')
+                        && other[1..].chars().all(|c| c.is_ascii_digit())
+                        && other.len() >= 2
+                    {
+                        Some(other.to_string())
+                    } else {
+                        Some(other.to_ascii_lowercase())
+                    }
+                }
                 _ => None,
             }
         })
@@ -382,11 +424,41 @@ fn keysym_to_token(sym: u32) -> Option<String> {
         0x0041..=0x005a => Some((sym as u8 as char).to_string()),
         0x0030..=0x0039 => Some((sym as u8 as char).to_string()),
         0x0020 => Some("SPACE".to_string()),
+        0x002b => Some("PLUS".to_string()),
+        0x002c => Some(",".to_string()),
+        0x002d => Some("-".to_string()),
         0x002e => Some(".".to_string()),
+        0x002f => Some("/".to_string()),
+        0x003b => Some(";".to_string()),
+        0x003d => Some("=".to_string()),
+        0x0027 => Some("'".to_string()),
+        0x005b => Some("[".to_string()),
+        0x005c => Some("\\".to_string()),
+        0x005d => Some("]".to_string()),
+        0x0060 => Some("`".to_string()),
+        0xff08 => Some("BACKSPACE".to_string()),
         0xff09 => Some("TAB".to_string()),
         0xff0d => Some("ENTER".to_string()),
         0xff1b => Some("ESC".to_string()),
-        0xffbe..=0xffc9 => Some(format!("F{}", sym - 0xffbe + 1)),
+        0xff50 => Some("HOME".to_string()),
+        0xff51 => Some("LEFT".to_string()),
+        0xff52 => Some("UP".to_string()),
+        0xff53 => Some("RIGHT".to_string()),
+        0xff54 => Some("DOWN".to_string()),
+        0xff55 => Some("PAGEUP".to_string()),
+        0xff56 => Some("PAGEDOWN".to_string()),
+        0xff57 => Some("END".to_string()),
+        0xff61 => Some("PRINT".to_string()),
+        0xff63 => Some("INSERT".to_string()),
+        0xffff => Some("DELETE".to_string()),
+        0xffbe..=0xffd5 => Some(format!("F{}", sym - 0xffbe + 1)),
+        0x1008ff11 => Some("VOLUME_DOWN".to_string()),
+        0x1008ff12 => Some("VOLUME_MUTE".to_string()),
+        0x1008ff13 => Some("VOLUME_UP".to_string()),
+        0x1008ff14 => Some("MEDIA_PLAY_PAUSE".to_string()),
+        0x1008ff16 => Some("MEDIA_PREV".to_string()),
+        0x1008ff17 => Some("MEDIA_NEXT".to_string()),
+        0x1008ffb2 => Some("MIC_MUTE".to_string()),
         _ => None,
     }
 }
@@ -404,8 +476,21 @@ fn token_to_keysym(name: &str) -> Option<u32> {
             b'/' => Some(0x002f),
             b'-' => Some(0x002d),
             b'=' => Some(0x003d),
+            b'+' => Some(0x002b),
+            b';' => Some(0x003b),
+            b'\'' => Some(0x0027),
+            b'[' => Some(0x005b),
+            b'\\' => Some(0x005c),
+            b']' => Some(0x005d),
+            b'`' => Some(0x0060),
             _ => None,
         };
+    }
+    if let Some(rest) = up.strip_prefix('F')
+        && let Ok(n) = rest.parse::<u32>()
+        && (1..=24).contains(&n)
+    {
+        return Some(0xffbe + (n - 1));
     }
     match up.as_str() {
         "CTRL" | "CONTROL" => Some(0xffe3),
@@ -413,21 +498,40 @@ fn token_to_keysym(name: &str) -> Option<u32> {
         "SHIFT" => Some(0xffe1),
         "WIN" | "SUPER" | "META" | "CMD" => Some(0xffeb),
         "SPACE" => Some(0x0020),
+        "BACKSPACE" => Some(0xff08),
         "TAB" => Some(0xff09),
         "ENTER" | "RETURN" => Some(0xff0d),
         "ESC" | "ESCAPE" => Some(0xff1b),
-        "F1" => Some(0xffbe),
-        "F2" => Some(0xffbf),
-        "F3" => Some(0xffc0),
-        "F4" => Some(0xffc1),
-        "F5" => Some(0xffc2),
-        "F6" => Some(0xffc3),
-        "F7" => Some(0xffc4),
-        "F8" => Some(0xffc5),
-        "F9" => Some(0xffc6),
-        "F10" => Some(0xffc7),
-        "F11" => Some(0xffc8),
-        "F12" => Some(0xffc9),
+        "HOME" => Some(0xff50),
+        "LEFT" => Some(0xff51),
+        "UP" => Some(0xff52),
+        "RIGHT" => Some(0xff53),
+        "DOWN" => Some(0xff54),
+        "PAGEUP" | "PGUP" => Some(0xff55),
+        "PAGEDOWN" | "PGDN" => Some(0xff56),
+        "END" => Some(0xff57),
+        "PRINT" | "PRINTSCREEN" | "PRTSC" => Some(0xff61),
+        "INSERT" | "INS" => Some(0xff63),
+        "DELETE" | "DEL" => Some(0xffff),
+        "PLUS" => Some(0x002b),
+        "MINUS" => Some(0x002d),
+        "EQUALS" | "EQUAL" => Some(0x003d),
+        "COMMA" => Some(0x002c),
+        "PERIOD" | "DOT" => Some(0x002e),
+        "SLASH" => Some(0x002f),
+        "BACKSLASH" => Some(0x005c),
+        "SEMICOLON" => Some(0x003b),
+        "APOSTROPHE" | "QUOTE" => Some(0x0027),
+        "LBRACKET" => Some(0x005b),
+        "RBRACKET" => Some(0x005d),
+        "GRAVE" | "BACKQUOTE" => Some(0x0060),
+        "VOLUME_DOWN" => Some(0x1008ff11),
+        "VOLUME_MUTE" => Some(0x1008ff12),
+        "VOLUME_UP" => Some(0x1008ff13),
+        "MEDIA_PLAY_PAUSE" => Some(0x1008ff14),
+        "MEDIA_PREV" => Some(0x1008ff16),
+        "MEDIA_NEXT" => Some(0x1008ff17),
+        "MIC_MUTE" => Some(0x1008ffb2),
         _ => None,
     }
 }
@@ -608,8 +712,8 @@ fn run_x11_input_loop(
                     continue;
                 }
                 if btn.detail == 3 && is_active {
-                    active_trigger = None;
-                    let _ = tx.send(PlatformInputEvent::CancelPressed);
+                    let cursor = query_pointer_on_conn(&conn, screen_num);
+                    let _ = tx.send(PlatformInputEvent::RightClicked { cursor });
                     continue;
                 }
                 let Ok(hook_cfg) = cfg.lock() else {
@@ -700,6 +804,21 @@ fn run_x11_input_loop(
                 let Some(&sym) = keymap.keycode_to_sym.get(&kc) else {
                     continue;
                 };
+                // Ignore synthetic X11 key auto-repeat releases while the physical key is still held down!
+                // Prevents Hold & Flick keyboard triggers (e.g. Alt+Q / Ctrl+Space) from flickering/closing after 500ms.
+                let still_physically_down = conn
+                    .query_keymap()
+                    .ok()
+                    .and_then(|c| c.reply().ok())
+                    .map(|km| {
+                        let byte_idx = (kc / 8) as usize;
+                        let bit_mask = 1u8 << (kc % 8);
+                        km.keys.get(byte_idx).is_some_and(|&b| (b & bit_mask) != 0)
+                    })
+                    .unwrap_or(false);
+                if still_physically_down {
+                    continue;
+                }
                 let was_mod = mods.update(sym, false);
                 let Some(which) = active_trigger else {
                     continue;
@@ -940,6 +1059,7 @@ struct WaylandAppState {
     origin_x: f32,
     origin_y: f32,
     scale: f32,
+    last_pointer_px: Point2D,
     configured: bool,
     pointer: Option<wl_pointer::WlPointer>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -1097,6 +1217,9 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandAppState {
     ) {
         const BTN_LEFT: u32 = 0x110;
         const BTN_RIGHT: u32 = 0x111;
+        const BTN_MIDDLE: u32 = 0x112;
+        const BTN_SIDE: u32 = 0x113;
+        const BTN_EXTRA: u32 = 0x114;
         match event {
             wl_pointer::Event::Enter {
                 surface_x,
@@ -1112,6 +1235,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandAppState {
                     state.origin_x + surface_x as f32 * state.scale,
                     state.origin_y + surface_y as f32 * state.scale,
                 );
+                state.last_pointer_px = cursor;
                 let _ = state.input_tx.send(PlatformInputEvent::PointerMoved { cursor });
             }
             wl_pointer::Event::Button {
@@ -1121,16 +1245,22 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandAppState {
             } => {
                 if button == BTN_LEFT {
                     let _ = state.input_tx.send(PlatformInputEvent::LeftClicked {
-                        cursor: Point2D::new(
-                            state.origin_x
-                                + orbitz_core::fsm::WHEEL_HALF_EXTENT * state.scale,
-                            state.origin_y
-                                + orbitz_core::fsm::WHEEL_HALF_EXTENT * state.scale,
-                        ),
+                        cursor: state.last_pointer_px,
                     });
                 } else if button == BTN_RIGHT {
-                    let _ = state.input_tx.send(PlatformInputEvent::CancelPressed);
+                    let _ = state.input_tx.send(PlatformInputEvent::RightClicked {
+                        cursor: state.last_pointer_px,
+                    });
                 }
+            }
+            wl_pointer::Event::Button {
+                button,
+                state: WEnum::Value(wl_pointer::ButtonState::Released),
+                ..
+            } if matches!(button, BTN_MIDDLE | BTN_SIDE | BTN_EXTRA) => {
+                let _ = state.input_tx.send(PlatformInputEvent::WheelTriggerReleased {
+                    cursor: state.last_pointer_px,
+                });
             }
             _ => {}
         }
@@ -1240,6 +1370,7 @@ impl WaylandLayerOverlay {
                     origin_x: 0.0,
                     origin_y: 0.0,
                     scale: 1.0,
+                    last_pointer_px: Point2D::default(),
                     configured: false,
                     pointer: None,
                     keyboard: None,
@@ -1286,12 +1417,23 @@ impl WaylandLayerOverlay {
                                 height,
                                 bgra,
                             } => {
-                                let scale = (width as f32
-                                    / orbitz_core::fsm::WHEEL_SURFACE_LOGICAL_SIZE)
-                                    .clamp(1.0, 3.0);
-                                let scale_int = scale.round().clamp(1.0, 3.0) as i32;
-                                let logical_w = (width as f32 / scale).round().max(1.0) as u32;
-                                let logical_h = (height as f32 / scale).round().max(1.0) as u32;
+                                // Derive monitor HiDPI scale from environment (NOT from pixmap width,
+                                // which varies with user `wheel.scale` 0.6x–1.6x and `radius_outer`!).
+                                // Wayland requires buffer dimensions to be exact multiples of `buffer_scale`.
+                                let raw_scale = (detect_linux_scale_x100() as f32 / 100.0)
+                                    .round()
+                                    .clamp(1.0, 3.0) as i32;
+                                let scale_int = if raw_scale > 1
+                                    && width.is_multiple_of(raw_scale as u32)
+                                    && height.is_multiple_of(raw_scale as u32)
+                                {
+                                    raw_scale
+                                } else {
+                                    1
+                                };
+                                let scale = scale_int as f32;
+                                let logical_w = (width / scale_int as u32).max(1);
+                                let logical_h = (height / scale_int as u32).max(1);
                                 let logical_x = (screen_x as f32 / scale).round() as i32;
                                 let logical_y = (screen_y as f32 / scale).round() as i32;
                                 state.origin_x = screen_x as f32;
@@ -1482,6 +1624,7 @@ struct NoopPopupSurface;
 impl PopupSurface for NoopPopupSurface {
     fn show_pixmap(&mut self, _screen_x: i32, _screen_y: i32, _pixmap: &Pixmap) {}
     fn update_pixmap(&mut self, _screen_x: i32, _screen_y: i32, _pixmap: &Pixmap) {}
+    fn set_pointer_cursor(&mut self, _hand: bool) {}
     fn hide(&mut self) {}
     fn is_visible(&self) -> bool {
         false
@@ -1489,6 +1632,110 @@ impl PopupSurface for NoopPopupSurface {
     fn poll_event(&mut self) -> Option<PopupWindowEvent> {
         None
     }
+}
+
+pub(crate) fn send_hotkey_chord_standalone(keys: &[String]) {
+    if keys.is_empty() {
+        return;
+    }
+    if std::env::var_os("WAYLAND_DISPLAY").is_none()
+        && let Ok((conn, screen_num)) = RustConnection::connect(None)
+        && send_x11_xtest_chord_on_conn(&conn, screen_num, keys)
+    {
+        return;
+    }
+    let wtype_args = build_wtype_args(keys);
+    if !wtype_args.is_empty() && Command::new("wtype").args(&wtype_args).spawn().is_ok() {
+        return;
+    }
+    let xdo_chord = build_xdotool_chord(keys);
+    if !xdo_chord.is_empty() {
+        let _ = Command::new("xdotool")
+            .args(["key", "--clearmodifiers", &xdo_chord])
+            .spawn();
+    }
+}
+
+pub(crate) fn lock_workstation() {
+    for (cmd, args) in [
+        ("loginctl", &["lock-session"][..]),
+        ("xdg-screensaver", &["lock"][..]),
+        ("hyprlock", &[][..]),
+        ("swaylock", &[][..]),
+    ] {
+        if Command::new(cmd).args(args).spawn().is_ok() {
+            return;
+        }
+    }
+}
+
+pub(crate) fn focus_existing_studio_window() -> bool {
+    if let Ok(status) = Command::new("wmctrl").args(["-a", "Orbitz Studio"]).status()
+        && status.success()
+    {
+        return true;
+    }
+    if let Ok(status) = Command::new("xdotool")
+        .args(["search", "--name", "Orbitz Studio", "windowactivate"])
+        .status()
+        && status.success()
+    {
+        return true;
+    }
+    false
+}
+
+pub(crate) fn read_clipboard_text() -> Option<String> {
+    for (cmd, args) in [
+        ("wl-paste", &["-n"][..]),
+        ("xclip", &["-o", "-selection", "clipboard"][..]),
+        ("xsel", &["-ob"][..]),
+    ] {
+        if let Ok(out) = Command::new(cmd).args(args).output()
+            && out.status.success()
+        {
+            let s = String::from_utf8_lossy(&out.stdout).to_string();
+            if !s.is_empty() {
+                return Some(s);
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn write_clipboard_text(text: &str) -> bool {
+    for (cmd, args) in [
+        ("wl-copy", &[][..]),
+        ("xclip", &["-selection", "clipboard"][..]),
+        ("xsel", &["-ib"][..]),
+    ] {
+        if let Ok(mut child) = Command::new(cmd)
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            if child.wait().map(|s| s.success()).unwrap_or(false) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub(crate) fn is_start_at_login_enabled() -> bool {
+    let config_dir = if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
+        && !xdg.trim().is_empty()
+    {
+        std::path::PathBuf::from(xdg)
+    } else if let Ok(home) = std::env::var("HOME") {
+        std::path::PathBuf::from(home).join(".config")
+    } else {
+        return false;
+    };
+    config_dir.join("autostart").join("orbitz.desktop").exists()
 }
 
 pub(crate) fn sync_start_at_login(enabled: bool) -> Result<(), String> {
@@ -1510,7 +1757,7 @@ pub(crate) fn sync_start_at_login(enabled: bool) -> Result<(), String> {
              Type=Application\n\
              Name=Orbitz\n\
              Comment=Ultra-lightweight Pure Rust anime-tactical radial quick-menu\n\
-             Exec=\"{}\"\n\
+             Exec=\"{}\" --background\n\
              Terminal=false\n\
              X-GNOME-Autostart-enabled=true\n",
             exe.display()
@@ -1520,4 +1767,32 @@ pub(crate) fn sync_start_at_login(enabled: bool) -> Result<(), String> {
         let _ = std::fs::remove_file(&desktop_path);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_linux_media_navigation_and_function_keys() {
+        assert_eq!(token_to_keysym("MEDIA_PLAY_PAUSE"), Some(0x1008ff14));
+        assert_eq!(token_to_keysym("VOLUME_UP"), Some(0x1008ff13));
+        assert_eq!(token_to_keysym("LEFT"), Some(0xff51));
+        assert_eq!(token_to_keysym("RIGHT"), Some(0xff53));
+        assert_eq!(token_to_keysym("PRINT"), Some(0xff61));
+        assert_eq!(token_to_keysym("F12"), Some(0xffc9));
+        assert_eq!(keysym_to_token(0x1008ff14).as_deref(), Some("MEDIA_PLAY_PAUSE"));
+        assert_eq!(keysym_to_token(0xff51).as_deref(), Some("LEFT"));
+    }
+
+    #[test]
+    fn builds_wtype_and_xdotool_chords_cleanly() {
+        let snap = vec!["Win".to_string(), "Left".to_string()];
+        assert_eq!(build_xdotool_chord(&snap), "super+Left");
+        assert_eq!(build_wtype_args(&snap), vec!["-M", "logo", "-k", "Left", "-m", "logo"]);
+
+        let media = vec!["MEDIA_PLAY_PAUSE".to_string()];
+        assert_eq!(build_xdotool_chord(&media), "XF86AudioPlay");
+        assert_eq!(build_wtype_args(&media), vec!["-k", "XF86AudioPlay"]);
+    }
 }
